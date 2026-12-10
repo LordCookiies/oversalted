@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 config.env
+updates/
+world-backups/
+stats.json
+commands-owned.json
