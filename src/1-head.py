@@ -39,7 +39,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.3.0"
+BOT_VERSION = "2.4.0"
 
 # --------------------------------------------------------------------------- config
 
@@ -124,6 +124,7 @@ class Config:
         self.backup_dir = get("BACKUP_DIR")                  # empty = <bot folder>/world-backups
         self.backup_hours = get_float("BACKUP_HOURS", 6)
         self.backup_keep = get_int("BACKUP_KEEP", 8)
+        self.backup_only_when_played = get_bool("BACKUP_ONLY_WHEN_PLAYED", False)  # true = skip when nobody played
         self.backup_channel = get_int("BACKUP_CHANNEL_ID")
         self.backup_upload = get_bool("BACKUP_UPLOAD", True)
         self.backup_upload_max_parts = get_int("BACKUP_UPLOAD_MAX_PARTS", 8)

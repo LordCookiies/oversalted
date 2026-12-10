@@ -6,6 +6,9 @@ CLI_HELP = """Usage: 7dtd <command>
              add --yes to skip the question, --reset-ok to also reset areas without a good backup
   scan       only check the world files, change nothing
   backup     make a world backup now
+  backups    list the world backups
+  restore    put a backup back:  7dtd restore <backup name|newest>  (only the damaged map parts)
+             add --whole-world to put the whole world back, --reset-ok, --yes
   diagnose   check the server; with ANTHROPIC_API_KEY set, Claude explains what's wrong
 """
 
@@ -66,6 +69,51 @@ async def cli_main(cfg, cmd, flags):
             lock.release()
         print("Backup made: %s (%s)" % (b["path"], human_size(b["size"])))
         return 0
+    if cmd == "backups":
+        items = list_backups(cfg)
+        if not items:
+            print("No backups yet (folder: %s). Make one with: 7dtd backup" % backup_folder(cfg))
+        for b in items:
+            print("  %-45s %s" % (b["name"], re.sub(r"[^\x20-\x7e]", "", backup_label(b).replace("\U0001F4CC", "[kept]")).strip()))
+        return 0
+    if cmd == "restore":
+        names = [a for a in flags if not a.startswith("--")]
+        items = list_backups(cfg)
+        whole = "--whole-world" in flags
+        if not names:
+            print("Which backup? Pick one from: 7dtd backups   (or use: 7dtd restore newest)")
+            return 1
+        if names[0] == "newest":
+            b = next((x for x in items if not x["damaged"]), None)
+        else:
+            b = next((x for x in items if names[0] in (x["name"], x["name"][:-7], x["name"][6:21])), None)
+        if not b:
+            print("No such backup. See: 7dtd backups")
+            return 1
+        if whole and b["damaged"]:
+            print("That backup has damaged files (%s); pick a clean one for the whole world." % ", ".join(b["damaged"]))
+            return 1
+        lock = RepairLock()
+        if not lock.acquire():
+            print("A repair, restore or backup is already running (maybe from Discord).")
+            return 1
+        try:
+            watch, pump = await cli_watch(cfg)
+            if "--yes" not in flags and sys.stdin.isatty():
+                print("Backup: %s\nI'll stop the game server, make a safety backup and put back %s." % (
+                    b["name"], "the WHOLE world" if whole else "the damaged map parts"))
+                if input("Continue? [Y/n] ").strip().lower() not in ("", "y", "yes"):
+                    return 1
+
+            async def progress(text):
+                print("  " + re.sub(r"[^\x20-\x7e]", "", text).strip())
+            rep = await restore_world(cfg, GameControl(cfg), watch, pump, progress, b,
+                                      only_damaged=not whole, allow_reset="--reset-ok" in flags)
+        finally:
+            lock.release()
+        title, text, _ = restore_summary(rep, N)
+        cli_print(title, text.replace("`what: whole world`", "--whole-world").replace("`allow_reset:True`", "--reset-ok"))
+        return 0 if rep.get("result") in ("ready", "clean", "not_started", "timeout") else 1
     if cmd == "diagnose":
         watch, _ = await cli_watch(cfg)
         report = diagnosis_report(cfg, watch, None)

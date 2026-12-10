@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.0
+- `/7dtd backup restore` can now fix a broken world with a backup you pick: **only the damaged map parts** (the rest of the world keeps all progress since the backup, the default) or **the whole world**. It checks first and only stops the server when there is something to fix. A whole-world restore of a backup that is itself damaged is refused.
+- `/7dtd backup keep`: keep a known-good backup forever, so it's never cleaned up.
+- Backups show when they were made and whether they're ✅ clean or ⚠ damaged; 📌 marks kept ones.
+- Automatic world backups now run every 6 hours, also when nobody played (`BACKUP_ONLY_WHEN_PLAYED=true` for the old behaviour).
+- In the container's shell: `7dtd backups` and `7dtd restore <backup|newest> [--whole-world]`.
+- The bot notices a server restart even when the game rewrites its log file under the same name.
+
 ## 2.3.0
 - Only the game server commands still start with `/7dtd`. General bot commands moved out, so the bot can do other things later:
   - `/help` (was `/7dtd help`): every command of the bot, by category.

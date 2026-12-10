@@ -224,7 +224,7 @@ __PY__
 write_cli() {
   cat >/usr/local/bin/7dtd <<EOF
 #!/bin/sh
-# 7dtd repair | scan | backup | diagnose   (see: 7dtd help)
+# 7dtd repair | scan | backup | backups | restore | diagnose   (see: 7dtd help)
 [ "\$(id -u)" = 0 ] || exec sudo "\$0" "\$@"
 exec "$APP_DIR/venv/bin/python" "$APP_DIR/bot.py" --cli "\$@" "$APP_DIR/config.env"
 EOF

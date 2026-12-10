@@ -256,7 +256,8 @@ def list_backups(cfg):
             continue
         out.append({"path": p, "name": n, "time": ts_to_epoch(time.strftime(
             "%Y-%m-%dT%H:%M:%S", time.strptime(m.group(1), "%Y%m%d-%H%M%S"))),
-            "size": size, "tag": m.group(2) or "", "damaged": info.get("damaged", [])})
+            "size": size, "tag": m.group(2) or "", "damaged": info.get("damaged", []),
+            "keep": bool(info.get("keep")), "checked": "damaged" in info})
     return sorted(out, key=lambda b: b["name"][7:22], reverse=True)
 
 
@@ -293,9 +294,32 @@ async def make_backup(cfg, save_dir, tag="", prune=True):
             "time": time.time(), "tag": tag}
 
 
+def set_backup_keep(backup, keep):
+    """Mark a backup as one to keep forever (a known-good world), or not."""
+    p = backup["path"] + ".json"
+    try:
+        with open(p, encoding="utf-8") as f:
+            info = json.load(f)
+    except (OSError, ValueError):
+        info = {}
+    info["keep"] = bool(keep)
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(info, f)
+    os.replace(p + ".tmp", p)
+
+
+def backup_label(b):
+    """Short one-line description for lists and menus."""
+    return "%s%s · %s ago · %s%s · %s" % (
+        "\U0001F4CC " if b.get("keep") else "", time.strftime("%d %b %H:%M", time.localtime(b["time"])),
+        ago(time.time() - b["time"]), human_size(b["size"]), " · " + b["tag"] if b["tag"] else "",
+        "\u26A0 %d damaged" % len(b["damaged"]) if b["damaged"] else "\u2705 clean" if b.get("checked", True) else "?")
+
+
 def prune_backups(cfg):
-    """Keep the newest BACKUP_KEEP, plus one per day for a week, plus the newest 3 safety backups."""
-    items = list_backups(cfg)
+    """Keep the newest BACKUP_KEEP, plus one per day for a week, plus the newest 3 safety backups,
+    plus every backup marked to keep."""
+    items = [b for b in list_backups(cfg) if not b.get("keep")]
     plain = [b for b in items if not b["tag"]]
     safety = [b for b in items if b["tag"]]
     keep = {b["path"] for b in plain[:max(cfg.backup_keep, 1)]}
@@ -326,13 +350,14 @@ def file_hash(path):
     return h.hexdigest()
 
 
-def restore_plan(cfg, names, save_dir=None):
+def restore_plan(cfg, names, save_dir=None, backups=None):
     """For each damaged region file: the newest backup with a healthy copy (or None).
+    backups: only look in these (default: all, newest first).
     A copy identical to the damaged file is skipped (damage deeper than the header looks healthy otherwise)."""
     plan = {n: None for n in names}
     wanted = set(names)
     current = {n: file_hash(os.path.join(save_dir, "Region", n)) for n in names} if save_dir else {}
-    for b in list_backups(cfg):
+    for b in (list_backups(cfg) if backups is None else backups):
         if not wanted:
             break
         todo = wanted - set(b["damaged"])
@@ -494,6 +519,7 @@ class GameLog:
         self.ident = None
         self.pos = 0
         self.partial = b""
+        self.head = b""
         self._found_at = 0.0
 
     def read_new(self):
@@ -508,9 +534,15 @@ class GameLog:
             return [], False
         replay = False
         ident = (self.path, st.st_ino)
-        if ident != self.ident or st.st_size < self.pos:
+        try:
+            with open(self.path, "rb") as f:
+                head = f.read(64)          # a rewritten file (same name, same inode) starts differently
+        except OSError:
+            return [], False
+        if ident != self.ident or st.st_size < self.pos or (self.pos and head != self.head[:len(head)]):
             replay = self.ident is None        # first file we see: catch up quietly
             self.ident, self.pos, self.partial = ident, 0, b""
+        self.head = head
         if st.st_size == self.pos:
             return [], replay
         with open(self.path, "rb") as f:
@@ -682,6 +714,105 @@ async def repair_world(cfg, ctl, watch, pump, progress, allow_reset=False, only_
         if rep["result"] != "stuck" or not watch.region_errors:
             break
     return rep
+
+
+async def restore_world(cfg, ctl, watch, pump, progress, backup, only_damaged=False, allow_reset=False):
+    """Put a backup back: the whole world, or only the damaged map parts (the rest of the world keeps
+    everything that happened since the backup). Returns a dict (see restore_summary)."""
+    rep = {"mode": "damaged" if only_damaged else "full", "backup": backup, "save": None, "found": {},
+           "restored": [], "reset": [], "missing": [], "leftovers": [], "moved_to": None,
+           "safety_backup": None, "result": None, "error": None}
+    hint = watch.region_errors[0] if watch.region_errors else None
+    save = find_save_dir(cfg, hint)
+    rep["save"] = save
+    if not save:
+        rep["error"] = "Couldn't find the world's save folder. Set `SAVE_DIR=` in config.env."
+        return rep
+    loop = asyncio.get_running_loop()
+    plan = {}
+    if only_damaged:
+        await progress("\U0001F50E Checking the world for damaged map parts…")
+        damaged, leftovers = await loop.run_in_executor(None, scan_save, save, watch.region_errors)
+        rep["found"], rep["leftovers"] = damaged, leftovers
+        if not damaged and not leftovers:
+            rep["result"] = "clean"
+            return rep
+        await progress("\U0001F50E Found %d damaged file(s). Looking for good copies in `%s`…" % (
+            len(damaged), backup["name"]))
+        plan = await loop.run_in_executor(None, restore_plan, cfg, list(damaged), save, [backup])
+        rep["missing"] = [n for n, b in plan.items() if not b]
+        if rep["missing"] and not allow_reset:
+            rep["result"] = "needs_ok"
+            return rep
+    was_running = game_process_running()
+    await progress("\U0001F6D1 Stopping the game server…")
+    if not await ctl.stop(save=watch.state == "ready"):
+        rep["error"] = "The game server didn't stop, so I didn't touch any files."
+        return rep
+    await progress("\U0001F4BE Safety backup of the world as it is now…")
+    safety = await make_backup(cfg, save, "before-restore", prune=False)
+    rep["safety_backup"] = safety["name"]
+    if only_damaged:
+        await progress("\U0001F4E6 Putting back the damaged map parts from `%s`…" % backup["name"])
+        rep["restored"] = await loop.run_in_executor(None, restore_region_files, save, plan)
+        aside = list(rep["leftovers"]) + (list(rep["missing"]) if allow_reset else [])
+        rep["reset"] = list(rep["missing"]) if allow_reset else []
+        rep["moved_to"] = await loop.run_in_executor(None, move_aside, cfg, save, aside)
+        await loop.run_in_executor(None, chown_tree, cfg, os.path.join(save, "Region"))
+    else:
+        await progress("\U0001F4E6 Putting back the whole world from `%s`…" % backup["name"])
+        await restore_full(cfg, save, backup)
+    if was_running and cfg.start_cmd:
+        await progress("\u25B6 Starting the game server and watching it load…")
+        runs = watch.runs
+        await ctl.start()
+        rep["result"] = await wait_for_start(watch, runs, pump)
+    else:
+        rep["result"] = "not_started"
+    return rep
+
+
+def restore_summary(rep, N):
+    """-> (title, text, colour) for a restore_world() result."""
+    b = rep["backup"]
+    when = "%s (%s ago)" % (time.strftime("%d %b %H:%M", time.localtime(b["time"])), ago(time.time() - b["time"]))
+    if rep.get("error"):
+        return "\u26A0\uFE0F Restore stopped", rep["error"], RED
+    if rep["result"] == "clean":
+        return "\u2705 No damaged map parts found", (
+            "Every region file of the world looks healthy, so I didn't change anything.\n"
+            "To go back to that backup completely, use `what: whole world`."), GREEN
+    if rep["result"] == "needs_ok":
+        text = ("The backup from %s has **no good copy** of:\n%s\n\nPick an older backup, or add `allow_reset:True` "
+                "to rebuild those areas fresh (anything built there is lost)." % (
+                    when, "\n".join("\u2022 `%s`" % n for n in rep["missing"][:15])))
+        ok = [n for n in rep["found"] if n not in rep["missing"]]
+        if ok:
+            text += "\n\nThese would be restored from it: %s" % ", ".join("`%s`" % n for n in ok)
+        return "\u270B I need your OK", text, ORANGE
+    if rep["mode"] == "full":
+        text = "The whole world is back to how it was on **%s**." % when
+    else:
+        text = "Fixed the damaged map parts with the backup from **%s**. The rest of the world kept everything " \
+               "since then." % when
+        if rep["restored"]:
+            text += "\n**Restored:** %s" % ", ".join("`%s`" % n for n in rep["restored"][:20])
+        if rep["reset"]:
+            text += "\n**Reset** (rebuilt fresh): %s" % ", ".join("`%s`" % n for n in rep["reset"][:20])
+        if rep["leftovers"]:
+            text += "\nRemoved %d leftover file(s) the game left behind." % len(rep["leftovers"])
+        if rep["moved_to"]:
+            text += "\nThe removed files are kept in `%s`." % rep["moved_to"]
+    text += "\nSafety backup of the world before this: `%s`" % rep["safety_backup"]
+    text += "\n\n" + {
+        "ready": "\U0001F7E2 **The server is up.** Players can join.",
+        "stuck": "\U0001F534 The server got stuck while loading. Try `/%s repair` or an older backup." % N,
+        "crashed": "\U0001F534 The server stopped while loading. Check the console, or try `/%s diagnose`." % N,
+        "timeout": "\U0001F7E1 The server is still loading; watch the console.",
+        "not_started": "The server was not running, so I left it stopped. Start it with `/%s server start`." % N,
+    }.get(rep["result"], "")
+    colour = GREEN if rep["result"] in ("ready", "not_started", "timeout") else RED
+    return "\u2705 World restored" if colour == GREEN else "\u26A0\uFE0F World restored, but…", text, colour
 
 
 # ---- player statistics (for the info display)

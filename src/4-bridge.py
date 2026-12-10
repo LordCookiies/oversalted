@@ -1322,41 +1322,22 @@ class Bridge(discord.Client):
         await self.refresh_info()
         return embed(title, text, colour, footer=by_text or None)
 
-    async def run_restore(self, backup, progress, by_text=""):
+    async def run_restore(self, backup, progress, by_text="", only_damaged=False, allow_reset=False):
         if self.updating:
             return err_embed("A game update is running. Try again when it's done.", "Busy")
         if not self.world_lock.acquire():
             return err_embed("A repair, restore or backup is already running.", "Busy")
         self.repairing = True
         try:
-            save = find_save_dir(self.cfg)
-            if not save:
-                return err_embed("Couldn't find the world's save folder. Set `SAVE_DIR=` in config.env.", "Restore failed")
-            was_running = game_process_running()
-            await progress("\U0001F6D1 Stopping the game server…")
-            if not await self.ctl().stop(save=self.watch.state == "ready"):
-                return err_embed("The game server didn't stop, so I didn't touch any files.", "Restore stopped")
-            await progress("\U0001F4BE Safety backup of the world as it is now…")
-            safety = await make_backup(self.cfg, save, "before-restore", prune=False)
-            await progress("\U0001F4E6 Putting back `%s`…" % backup["name"])
-            await restore_full(self.cfg, save, backup)
-            text = "The world is back to how it was **%s ago** (`%s`).\nSafety backup of the replaced world: `%s`" % (
-                ago(time.time() - backup["time"]), backup["name"], safety["name"])
-            if was_running and self.cfg.start_cmd:
-                await progress("▶ Starting the game server and watching it load…")
-                runs = self.watch.runs
-                await self.ctl().start()
-
-                async def pump():
-                    await asyncio.sleep(0)
-                result = await wait_for_start(self.watch, runs, pump)
-                text += "\n\n" + {"ready": "\U0001F7E2 **The server is up.**",
-                                  "stuck": "\U0001F534 The server got stuck while loading. Try `/%s repair`." % self.cfg.command_name,
-                                  }.get(result, "\U0001F7E1 The server is still loading; watch the console.")
-            return embed("✅ World restored", text, GREEN, footer=by_text or None)
+            async def pump():
+                await asyncio.sleep(0)
+            rep = await restore_world(self.cfg, self.ctl(), self.watch, pump, progress, backup,
+                                      only_damaged=only_damaged, allow_reset=allow_reset)
+            title, text, colour = restore_summary(rep, self.cfg.command_name)
+            return embed(title, text[:EMBED_TEXT_LIMIT], colour, footer=by_text or None)
         except Exception as ex:
             log.exception("Restore failed")
-            return embed("⚠️ Restore failed", "Something went wrong: `%s`" % ex, RED, footer=by_text or None)
+            return embed("\u26A0\uFE0F Restore failed", "Something went wrong: `%s`" % ex, RED, footer=by_text or None)
         finally:
             self.repairing = False
             self.world_lock.release()
@@ -1460,7 +1441,7 @@ class Bridge(discord.Client):
         age = time.time() - last
         if age < c.backup_hours * 3600:
             return
-        if last and not self.players_since_backup and age < 24 * 3600:
+        if self.cfg.backup_only_when_played and last and not self.players_since_backup and age < 24 * 3600:
             return      # nobody played since the last one: nothing changed
         try:
             await self.run_backup(by_text="automatic backup")
@@ -1778,8 +1759,8 @@ def register_commands(bot):
          g("kick", "ban", "unban", "announce", "cmd")),
         ("server", "\U0001F5A5", "Server control", "Start, stop, restart and update the game",
          g("server", "update")),
-        ("fix", "\U0001F6E0", "Fix & backups", "Repair a stuck server, backups, Claude's check-up",
-         g("repair", "diagnose", "backup now", "backup list", "backup restore")),
+        ("fix", "\U0001F6E0", "Fix & backups", "Repair, backups and restoring a good world, Claude's check-up",
+         g("repair", "diagnose", "backup now", "backup list", "backup keep", "backup restore")),
         ("setup", "\u2699", "Game server setup", "Console, chat, backups and info channels",
          g("setup console", "setup chat", "setup backups", "setup info")),
     ]
@@ -1884,7 +1865,7 @@ def register_commands(bot):
             e.add_field(name="What the bot does by itself", inline=False, value=(
                 "\U0001F7E2 Posts when the server is **ready to join** (also in the chat channel)\n"
                 "\U0001F534 Warns when the server is **stuck while starting**%s\n"
-                "\U0001F4BE World backup every **%sh** when someone played, and before updates and repairs\n"
+                "\U0001F4BE World backup every **%sh**, and before updates, repairs and restores\n"
                 "\U0001F4A1 Status line: a new server fact or stat every **%d min**%s\n"
                 "⬆ Bot updates %s\n"
                 "\U0001F4BD Warns when the disk is **%d%%** full" % (
@@ -2283,8 +2264,7 @@ def register_commands(bot):
     async def backup_autocomplete(inter, current):
         out = []
         for b in list_backups(bot.cfg):
-            label = "%s · %s ago · %s%s" % (b["name"][6:21], ago(time.time() - b["time"]), human_size(b["size"]),
-                                            " · " + b["tag"] if b["tag"] else "")
+            label = backup_label(b)
             if current.lower() in label.lower():
                 out.append(app_commands.Choice(name=label[:100], value=b["name"]))
         return out[:25]
@@ -2313,25 +2293,37 @@ def register_commands(bot):
             await inter.response.send_message(embed=info_embed("\U0001F4BE World backups", "No backups yet. Make one with "
                                                                "`/%s backup now`." % N), ephemeral=True)
             return
-        rows = ["`%s` · %s ago · %s%s%s" % (b["name"][6:21], ago(time.time() - b["time"]), human_size(b["size"]),
-                                           " · *%s*" % b["tag"] if b["tag"] else "",
-                                           " · ⚠️ damaged: %s" % ", ".join(b["damaged"]) if b["damaged"] else "")
-                for b in items[:20]]
+        rows = [backup_label(b) for b in items[:25]]
         total = sum(b["size"] for b in items)
         await inter.response.send_message(embed=info_embed(
             "\U0001F4BE World backups (%d, %s)" % (len(items), human_size(total)), "\n".join(rows),
-            footer="Folder: %s · every %sh, newest %d kept + one per day for a week" % (
-                backup_folder(bot.cfg), bot.cfg.backup_hours, bot.cfg.backup_keep)), ephemeral=True)
+            footer="\U0001F4CC = kept forever · every %gh · newest %d kept + one per day for a week · %s" % (
+                bot.cfg.backup_hours, bot.cfg.backup_keep, backup_folder(bot.cfg))), ephemeral=True)
 
-    @backup.command(name="restore", description="Put a whole world backup back (server owner)")
-    @app_commands.describe(backup="Which backup (newest first)")
+    @backup.command(name="restore", description="Fix a broken world with a backup: only the damaged parts, or all of it")
+    @app_commands.describe(backup="Which backup (\u2705 clean, \U0001F4CC kept; newest first)",
+                           what="Only the damaged map parts (keeps all other progress), or the whole world",
+                           allow_reset="Rebuild damaged parts fresh when this backup has no good copy of them")
+    @app_commands.choices(what=[
+        app_commands.Choice(name="only the damaged map parts (keeps other progress)", value="damaged"),
+        app_commands.Choice(name="the whole world (everything goes back to then)", value="full"),
+    ])
     @app_commands.autocomplete(backup=backup_autocomplete)
-    async def backup_restore(inter: discord.Interaction, backup: str):
+    async def backup_restore(inter: discord.Interaction, backup: str,
+                             what: Optional[app_commands.Choice[str]] = None, allow_reset: bool = False):
         if not await require(inter, bot.is_owner, "to be the server owner"):
             return
         b = next((x for x in list_backups(bot.cfg) if x["name"] == backup), None)
         if not b:
-            await inter.response.send_message(embed=err_embed("No backup called `%s`." % backup), ephemeral=True)
+            await inter.response.send_message(embed=err_embed("No backup called `%s`. Pick one from the list." % backup),
+                                              ephemeral=True)
+            return
+        only_damaged = (what.value if what else "damaged") == "damaged"
+        if not only_damaged and b["damaged"]:
+            await inter.response.send_message(embed=err_embed(
+                "That backup itself has damaged files (%s), so restoring it completely would bring the problem "
+                "back. Pick a \u2705 clean backup." % ", ".join("`%s`" % d for d in b["damaged"]), "Not a clean backup"),
+                ephemeral=True)
             return
         await inter.response.defer()
         msg = await inter.followup.send(embed=embed("\U0001F4E6 Restoring…", None, ORANGE, footer=by(inter)), wait=True)
@@ -2341,7 +2333,29 @@ def register_commands(bot):
                 await msg.edit(embed=embed("\U0001F4E6 Restoring the world…", text, ORANGE, footer=by(inter)))
             except discord.HTTPException:
                 pass
-        await msg.edit(embed=await bot.run_restore(b, progress, by(inter)))
+        await msg.edit(embed=await bot.run_restore(b, progress, by(inter), only_damaged=only_damaged,
+                                                   allow_reset=allow_reset))
+
+    @backup.command(name="keep", description="Keep a backup forever (e.g. a known-good world), or stop keeping it")
+    @app_commands.describe(backup="Which backup", keep="True = never delete it automatically")
+    @app_commands.autocomplete(backup=backup_autocomplete)
+    async def backup_keep(inter: discord.Interaction, backup: str, keep: bool = True):
+        if not await require_admin(inter):
+            return
+        b = next((x for x in list_backups(bot.cfg) if x["name"] == backup), None)
+        if not b:
+            await inter.response.send_message(embed=err_embed("No backup called `%s`." % backup), ephemeral=True)
+            return
+        set_backup_keep(b, keep)
+        if not keep:
+            await inter.response.send_message(embed=ok_embed("Backup no longer kept forever", (
+                "`%s` is cleaned up like the others again." % b["name"]), footer=by(inter)))
+            return
+        warn = ("\n\u26A0\uFE0F It has damaged files (%s): fine for restoring other map parts, but not as a whole "
+                "world." % ", ".join("`%s`" % d for d in b["damaged"])) if b["damaged"] else ""
+        await inter.response.send_message(embed=ok_embed("\U0001F4CC Backup kept forever", (
+            "`%s` (%s ago) won't be deleted automatically. Use it any time with `/%s backup restore`.%s") % (
+            b["name"], ago(time.time() - b["time"]), N, warn), footer=by(inter)))
 
     # ---------------- fun
     @group.command(name="slap", description="Slap a player in game chat with something random")

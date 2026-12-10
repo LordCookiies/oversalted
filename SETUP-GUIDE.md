@@ -119,6 +119,7 @@ New versions are published to **github.com/LordCookiies/oversalted**. The bot ch
 | `7dtd repair --reset-ok` | Same, and also resets areas without a good backup |
 | `7dtd scan` | Only check the world files; changes nothing |
 | `7dtd backup` | Make a world backup now |
+| `7dtd backups` · `7dtd restore` | List backups · put one back (see Part F) |
 | `7dtd diagnose` | Health check, plus Claude's explanation if it's set up |
 
 The damaged files are never deleted. They're moved to `/opt/7dtd-discord/world-backups/damaged-files/`.
@@ -127,10 +128,25 @@ The damaged files are never deleted. They're moved to `/opt/7dtd-discord/world-b
 
 ## Part F: World backups
 
-- **When:** every 6 hours, but only if someone played since the last backup. Also automatically before every game update, repair and restore.
+- **When:** automatically every 6 hours, and before every game update, repair and restore. Make one yourself any time with `/7dtd backup now`.
 - **Where:** `/opt/7dtd-discord/world-backups/` in container 114. It keeps the newest 8, plus one per day for the last week.
 - **Discord:** each backup is posted in your backups channel. The file is uploaded when it fits: Discord allows **10 MB per file** (50 MB or 100 MB with server boosts). The bot splits it into up to 8 parts. A big world is usually larger than that; then only the report is posted and the file stays on the server.
-- **Put a whole backup back:** `/7dtd backup restore` (server owner only). Pick one from the list. The bot stops the server, makes a safety backup of the current world, restores, and starts it again.
+- **Each backup shows** when it was made and whether it's ✅ clean or ⚠ damaged. 📌 = kept forever.
+- **Keep a good one forever:** when you know the world is fine, run `/7dtd backup keep` and pick that backup. It's never deleted automatically, so you always have a clean world to go back to.
+
+### Fix a broken world with a backup
+`/7dtd backup restore` (server owner only), then pick a backup from the list (✅ clean ones are best). Choose **what**:
+
+| what | What happens |
+|---|---|
+| **only the damaged map parts** *(default)* | Only the broken parts of the map are put back from that backup. Everything else keeps all progress since then. If nothing is damaged, nothing is changed. |
+| **the whole world** | The entire world goes back to how it was at that backup. Everything since then is gone. Only allowed with a ✅ clean backup. |
+
+If the backup you picked has no good copy of a damaged part, the bot asks first. Pick an older backup, or add `allow_reset:True` to rebuild that part fresh.
+
+Every time, the bot first stops the server properly, makes a safety backup of the world as it is, then restores and starts the server again. It tells you when players can join. Nothing is ever really lost: the replaced world is in that safety backup.
+
+From the container's shell (`pct enter 114`): `7dtd backups` lists them, `7dtd restore newest` fixes the damaged parts from the newest clean backup, and `7dtd restore <name> --whole-world` puts a whole world back.
 
 > 💡 **Best extra safety net: a Proxmox backup of the whole container.** In Proxmox: **Datacenter → Backup → Add**. Select **114**, set Schedule to **daily**, Mode **Snapshot**, and keep for example the last 7. If the container itself ever breaks, you get everything back, including the bot.
 
@@ -149,7 +165,8 @@ Type **`/help`** in Discord any time: pick a category in its menu to see the com
 | `/7dtd repair` 🔒 | Server stuck while starting? Fixes damaged world files |
 | `/7dtd diagnose` 🔒 | Health check, with Claude's explanation |
 | `/7dtd backup now / list` 🔒 | World backups |
-| `/7dtd backup restore` 👑 | Put a whole world backup back |
+| `/7dtd backup keep` 🔒 | Keep a known-good backup forever |
+| `/7dtd backup restore` 👑 | Fix a broken world with a backup: only the damaged parts, or the whole world |
 | `/7dtd kick` / `ban` / `unban` 🔒 | Player names are suggested as you type |
 | `/7dtd announce` 🔒 | Big red message in game |
 | `/7dtd cmd <command>` 🔒 | Run any console command and see the result |
@@ -172,6 +189,7 @@ Most settings change from Discord with `/7dtd setup …` and `/bot …`. The res
 | Setting | Default | Meaning |
 |---|---|---|
 | `BACKUP_HOURS` | `6` | Hours between world backups (`0` = off) |
+| `BACKUP_ONLY_WHEN_PLAYED` | `false` | `true` = skip the 6-hour backup when nobody played |
 | `BACKUP_KEEP` | `8` | How many recent backups to keep (plus one per day for a week) |
 | `BACKUP_UPLOAD` | `true` | Upload backup files to the backups channel when they fit |
 | `AUTO_REPAIR` | `true` | Fix a stuck server by itself (only from backups, never resets areas) |
