@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.0
+- Only the game server commands still start with `/7dtd`. General bot commands moved out, so the bot can do other things later:
+  - `/help` (was `/7dtd help`): every command of the bot, by category.
+  - `/bot update` (was `/7dtd bot-update`), `/bot settings` (was `/7dtd setup show`), `/bot status-line` (was `/7dtd setup status`).
+  - `/bot shell`, `/bot shell-user`, `/bot admin-role` (were under `/7dtd setup`).
+- If another program on the same bot already has a `/help` or `/bot` command, the bot leaves it alone and tells you in the console channel.
+
 ## 2.2.0
 - New `/7dtd help`: an overview with categories and a menu to browse them (Server info, Fun, Players & chat, Server control, Fix & backups, Setup, Game console commands, Channels & automatic). It shows which commands you may use, and `category:` jumps straight to one.
 - The bot's status in the member list now shows a new server fact or stat every hour (players online, blood moon, top zombie slayer, total kills…), and the server state when it's offline, starting or stuck.

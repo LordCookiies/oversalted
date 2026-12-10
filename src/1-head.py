@@ -6,9 +6,10 @@
 * Anything an admin types in that console channel is run as a server console command.
 * Two-way chat relay: in-game global chat / join / leave / death messages <-> a Discord channel.
 * Optional private "shell" channel: a real shell on the machine/container, for the owner only.
-* Slash commands under /7dtd: status, players, cmd, server, kick, ban, unban, announce,
-  slap, spawn, horde, airdrop, time, update, bot-update, repair, diagnose, backup, info,
-  help, and /7dtd setup ... to pick channels from Discord.
+* Game commands under /7dtd: status, players, cmd, server, kick, ban, unban, announce,
+  slap, spawn, horde, airdrop, time, update, repair, diagnose, backup, info, setup ...
+* General commands: /help (every command by category) and /bot (settings, permissions,
+  shell channel, status line, bot updates).
 * Watches the game log: says when the server is ready, warns when it gets stuck while starting.
 * World backups (also posted in Discord when they fit) and an all-in-one repair for damaged world files.
 * Live info display (address, password, players, stats) and optional Claude diagnosis.
@@ -17,7 +18,7 @@
   touching that bot's own commands, and are re-added if the other bot removes them.
 
 Configuration is read from a KEY=VALUE file (default: config.env next to this script).
-Settings changed with /7dtd setup are written back to that file.
+Settings changed from Discord are written back to that file.
 """
 import asyncio
 import collections
@@ -38,7 +39,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.2.0"
+BOT_VERSION = "2.3.0"
 
 # --------------------------------------------------------------------------- config
 
@@ -87,7 +88,9 @@ class Config:
         self.relay_all_chat = get("RELAY_ALL_CHAT", "false").lower() in ("1", "true", "yes")
         # SHARED_BOT=true: the token is also used by another bot program -> don't touch the bot's status text
         self.shared_bot = get("SHARED_BOT", "false").lower() in ("1", "true", "yes")
-        self.command_name = get("COMMAND_NAME", "7dtd").lower()
+        self.command_name = get("COMMAND_NAME", "7dtd").lower()      # game commands: /7dtd ...
+        self.bot_command = get("BOT_COMMAND", "bot").lower()          # general: /bot settings, /bot update ...
+        self.help_command = get("HELP_COMMAND", "help").lower()       # /help
         # game updates (/7dtd update)
         self.server_dir = get("SERVER_DIR")              # folder with 7DaysToDieServer.x86_64
         self.game_user = get("GAME_USER", "root")        # Linux user that owns the game files
@@ -95,7 +98,7 @@ class Config:
         self.steam_branch = get("STEAM_BRANCH")          # empty = keep the branch that is installed
         self.update_cmd = get("UPDATE_CMD")              # e.g. LinuxGSM "sdtdserver update" (used instead of steamcmd)
         self.server_config_file = get("SERVER_CONFIG_FILE")  # protected during updates
-        # bot self-updates (/7dtd bot-update): where new versions are downloaded from
+        # bot self-updates (/bot update): where new versions are downloaded from
         self.update_url = get("UPDATE_URL").rstrip("/")
         self.auto_update_bot = get("AUTO_UPDATE_BOT", "true").lower() in ("1", "true", "yes")
         try:

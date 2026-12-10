@@ -492,18 +492,55 @@ class Bridge(discord.Client):
     async def on_guild_join(self, guild):
         await self.sync_guild(guild)
 
+    OWNED_FILE = "commands-owned.json"
+
+    def owned_commands(self):
+        try:
+            with open(os.path.join(APP_DIR, self.OWNED_FILE), encoding="utf-8") as f:
+                names = set(json.load(f))
+        except (OSError, ValueError):
+            names = set()
+        return names | {self.cfg.command_name}
+
+    def save_owned(self, names):
+        try:
+            write_small(os.path.join(APP_DIR, self.OWNED_FILE), json.dumps(sorted(names)))
+        except OSError:
+            log.warning("Could not save the list of our commands", exc_info=True)
+
     async def sync_guild(self, guild, only_if_missing=False):
         """Add/update OUR commands in this guild without removing any other commands
-        (a bulk sync would delete the commands of another program using the same bot)."""
+        (a bulk sync would delete the commands of another program using the same bot).
+        A top-level name that another program already uses (e.g. its own /help) is left alone."""
         try:
-            if only_if_missing:
-                existing = await self.http.get_guild_commands(self.application_id, guild.id)
-                names = {c.get("name") for c in existing}
-                if all(c.name in names for c in self.tree.get_commands()):
-                    return
+            existing = await self.http.get_guild_commands(self.application_id, guild.id)
+            names = {c.get("name") for c in existing}
+            if not hasattr(self, "_global_names"):
+                try:
+                    self._global_names = {c.get("name") for c in await self.http.get_global_commands(self.application_id)}
+                except Exception:
+                    self._global_names = set()
+            owned = self.owned_commands()
+            mine = []
             for command in self.tree.get_commands():
+                if command.name not in owned and (command.name in names or command.name in self._global_names):
+                    if (guild.id, command.name) not in self._warned:
+                        self._warned.add((guild.id, command.name))
+                        log.warning("/%s is already used by another program on this bot: not replacing it", command.name)
+                        self.notes.append(embed("\u26A0 /%s is taken" % command.name, (
+                            "Another program on this bot already has a `/%s` command, so I left it alone. "
+                            "To use mine, give it another name in config.env (`%s=`) and restart the bot.") % (
+                            command.name, "HELP_COMMAND" if command.name == self.cfg.help_command else "BOT_COMMAND"),
+                            ORANGE))
+                    continue
+                mine.append(command)
+            if only_if_missing and all(c.name in names for c in mine):
+                return
+            for command in mine:
                 await self.http.upsert_guild_command(self.application_id, guild.id, command.to_dict(self.tree))
-            log.info("Slash commands (/%s ...) registered in %s", self.cfg.command_name, guild.name)
+            if not owned.issuperset(c.name for c in mine):
+                self.save_owned(owned | {c.name for c in mine})
+            log.info("Slash commands (%s) registered in %s", " ".join("/" + c.name for c in mine), guild.name)
         except Exception:
             log.exception("Could not register slash commands in %s", guild.name)
 
@@ -758,7 +795,7 @@ class Bridge(discord.Client):
     def pick_status_fact(self):
         cands = self.status_candidates()
         if not cands:
-            return "\U0001F9DF 7 Days to Die · /%s help" % self.cfg.command_name
+            return "\U0001F9DF 7 Days to Die · /%s" % self.cfg.help_command
         fresh = [t for t in cands if t.split(" ")[0] not in self._status_recent] or cands
         text = random.choice(fresh)
         self._status_recent.append(text.split(" ")[0])   # don't repeat the same kind of fact soon
@@ -1031,7 +1068,7 @@ class Bridge(discord.Client):
         result = read_small(os.path.join(UPD_DIR, "result"))
         if version == BOT_VERSION:
             e = ok_embed("Bot updated to v%s" % BOT_VERSION, "The update was installed and the bot restarted. "
-                         "`/%s help` shows what's new in the commands." % self.cfg.command_name)
+                         "`/%s` shows all commands." % self.cfg.help_command)
         elif result.startswith("rolled-back"):
             e = embed("⚠️ Bot update failed", "v%s did not start, so v%s was put back. Nothing else changed; "
                       "I won't try v%s again automatically.\n```%s```" % (
@@ -1125,7 +1162,7 @@ class Bridge(discord.Client):
                                 "\U0001F916 Bot update v%s %s" % (latest, "— installing" if auto else "available"),
                                 "%s\n\n%s" % (notes or "*(no notes)*",
                                               "The bot restarts in a moment." if auto else
-                                              "Run `/%s bot-update` to install it." % self.cfg.command_name),
+                                              "Run `/%s update` to install it." % self.cfg.bot_command),
                                 TEAL, footer="installed: v%s" % BOT_VERSION))
                         if auto:
                             await self.install_bot_update(latest, ch.id if ch else 0)
@@ -1663,8 +1700,11 @@ def register_commands(bot):
     group = app_commands.Group(name=bot.cfg.command_name, description="Manage the 7 Days to Die server")
     setup = app_commands.Group(name="setup", description="Set up channels and permissions", parent=group)
     backup = app_commands.Group(name="backup", description="World backups", parent=group)
+    botg = app_commands.Group(name=bot.cfg.bot_command, description="Bot settings, permissions and updates")
     bot.tree.add_command(group)
+    bot.tree.add_command(botg)
     N = bot.cfg.command_name
+    B = bot.cfg.bot_command
 
     # ---------------- shared helpers
     async def require(inter, check, what="the admin role"):
@@ -1720,23 +1760,31 @@ def register_commands(bot):
 
     # ---------------- help
     # categories: (key, emoji, title, one-line summary, [command paths])
+    H = bot.cfg.help_command
+
+    def g(*names):
+        return ["%s %s" % (N, x) for x in names]
+
+    def bc(*names):
+        return ["%s %s" % (B, x) for x in names]
     HELP_CATEGORIES = [
+        ("general", "\U0001F916", "Bot & general", "Help, settings, permissions, shell, bot updates",
+         [H] + bc("settings", "status-line", "admin-role", "shell", "shell-user", "update")),
         ("info", "\U0001F4CA", "Server info", "Is it up, who's on and how to join",
-         ["status", "players", "info", "help"]),
+         g("status", "players", "info")),
         ("fun", "\U0001F3AE", "Fun", "Chickens, hordes, supply drops and slaps",
-         ["slap", "spawn", "horde", "airdrop", "time"]),
+         g("slap", "spawn", "horde", "airdrop", "time")),
         ("players", "\U0001F465", "Players & chat", "Kick, ban, announce and console commands",
-         ["kick", "ban", "unban", "announce", "cmd"]),
+         g("kick", "ban", "unban", "announce", "cmd")),
         ("server", "\U0001F5A5", "Server control", "Start, stop, restart and update the game",
-         ["server", "update"]),
+         g("server", "update")),
         ("fix", "\U0001F6E0", "Fix & backups", "Repair a stuck server, backups, Claude's check-up",
-         ["repair", "diagnose", "backup now", "backup list", "backup restore"]),
-        ("setup", "⚙", "Setup", "Channels, permissions, status line, bot updates",
-         ["setup console", "setup chat", "setup shell", "setup admin-role", "setup shell-user",
-          "setup backups", "setup info", "setup status", "setup show", "bot-update"]),
+         g("repair", "diagnose", "backup now", "backup list", "backup restore")),
+        ("setup", "\u2699", "Game server setup", "Console, chat, backups and info channels",
+         g("setup console", "setup chat", "setup backups", "setup info")),
     ]
-    OWNER_CMDS = {"backup restore", "bot-update"}
-    EVERYONE_CMDS = {"status", "players", "info", "help", "slap", "setup show"}
+    OWNER_CMDS = set(g("backup restore"))
+    EVERYONE_CMDS = {H, "%s settings" % B} | set(g("status", "players", "info", "slap"))
     GAME_CONSOLE = [
         ("saveworld", "save the world right now"),
         ("lp", "list players with position, level and ping"),
@@ -1754,7 +1802,9 @@ def register_commands(bot):
     ]
 
     def help_level(path):
-        if path.startswith("setup ") and path != "setup show" or path in OWNER_CMDS:
+        if path in EVERYONE_CMDS:
+            return "all"
+        if path.startswith(("%s setup " % N, "%s " % B)) or path in OWNER_CMDS:
             return "owner"
         return "all" if path in EVERYONE_CMDS else "admin"
 
@@ -1764,19 +1814,19 @@ def register_commands(bot):
     def help_commands():
         """{path: (usage, description)} for every command, read from the real commands."""
         out = {}
-        for c in group.walk_commands():
+        for c in bot.tree.walk_commands():
             if isinstance(c, app_commands.Group):
                 continue
-            path = c.qualified_name.split(" ", 1)[1]
+            path = c.qualified_name
             args = []
             for p in c.parameters:
-                if p.choices:
+                if p.choices and len(p.choices) <= 4:
                     word = "|".join(str(ch.value) for ch in p.choices)
                 else:
                     word = p.display_name
                 args.append(("<%s>" if p.required else "[%s]") % word)
             desc = re.sub(r"\s*\((admin|owner|everyone)[^)]*\)", "", c.description)
-            out[path] = (("/%s %s %s" % (N, path, " ".join(args))).strip(), desc)
+            out[path] = (("/%s %s" % (path, " ".join(args))).strip(), desc)
         return out
 
     def help_role(user):
@@ -1786,9 +1836,9 @@ def register_commands(bot):
     def help_overview(user):
         cmds = help_commands()
         e = discord.Embed(
-            title="\U0001F9DF 7 Days to Die bot · Help",
-            description=("Everything this bot can do, sorted by topic.\n"
-                         "**Pick a category in the menu below** to see its commands.\n\nYou are: **%s**" % help_role(user)),
+            title="\U0001F916 Help · everything this bot can do",
+            description=("General commands start with `/%s`, game server commands with `/%s`.\n"
+                         "**Pick a category in the menu below** to see its commands.\n\nYou are: **%s**" % (B, N, help_role(user))),
             color=BLURPLE)
         if bot.cfg.server_address:
             props = xml_props(find_server_config(bot.cfg))
@@ -1796,6 +1846,9 @@ def register_commands(bot):
                 bot.cfg.server_address, props.get("ServerPort", "26900"),
                 " · password: `/%s info`" % N if props.get("ServerPassword") else ""))
         for key, emoji, title, summary, paths in HELP_CATEGORIES:
+            if key == "info":
+                e.add_field(name="\u2501\u2501 \U0001F9DF 7 Days to Die server \u2501\u2501", inline=False,
+                            value="Everything for the game server, under `/%s`" % N)
             have = [p for p in paths if p in cmds]
             mine = sum(1 for p in have if help_allowed(user, help_level(p)))
             e.add_field(name="%s %s" % (emoji, title),
@@ -1839,9 +1892,9 @@ def register_commands(bot):
                     ("%g" % c.backup_hours) if c.backup_hours > 0 else "(off)",
                     c.status_minutes, "" if c.status_facts else " *(off)*",
                     "install themselves" if c.update_url and c.auto_update_bot else
-                    "are announced" if c.update_url else "via `/%s bot-update`" % N,
+                    "are announced" if c.update_url else "via `/%s update`" % B,
                     c.disk_warn_percent)))
-            e.set_footer(text="Change these with /%s setup · bot v%s" % (N, BOT_VERSION))
+            e.set_footer(text="Change these with /%s setup and /%s · bot v%s" % (N, B, BOT_VERSION))
             return e
         for k, emoji, title, summary, paths in HELP_CATEGORIES:
             if k != key:
@@ -1880,7 +1933,7 @@ def register_commands(bot):
             e = help_overview(inter.user) if key == "home" else help_category(inter.user, key)
             await inter.response.edit_message(embed=e, view=self)
 
-    @group.command(name="help", description="All commands by category, with a menu to browse them")
+    @bot.tree.command(name=H, description="All commands of this bot by category, with a menu to browse them")
     @app_commands.describe(category="Jump straight to a category")
     @app_commands.choices(category=[app_commands.Choice(name=t, value=k) for k, _, t, _, _ in HELP_CATEGORIES] + [
         app_commands.Choice(name="Game console commands", value="console"),
@@ -2125,7 +2178,7 @@ def register_commands(bot):
             bot.updating = False
         await report(result)
 
-    @group.command(name="bot-update", description="Update this bot to its newest version (server owner)")
+    @botg.command(name="update", description="Update this bot to its newest version (server owner)")
     @app_commands.describe(check_only="Only check, don't install",
                            file="Optional: a new install.sh to install (instead of downloading it)")
     async def bot_update(inter: discord.Interaction, check_only: bool = False,
@@ -2178,8 +2231,8 @@ def register_commands(bot):
             return
         if check_only:
             await inter.followup.send(embed=embed("\U0001F916 Bot update available", "v%s → **v%s**\n\n%s\n\n"
-                                                  "Run `/%s bot-update` to install it." % (
-                                                      BOT_VERSION, latest, notes or "*(no notes)*", N), TEAL))
+                                                  "Run `/%s update` to install it." % (
+                                                      BOT_VERSION, latest, notes or "*(no notes)*", B), TEAL))
             return
         if bot.updating:
             await inter.followup.send(embed=err_embed("The game is being updated; try again when that's done.", "Busy"))
@@ -2432,7 +2485,7 @@ def register_commands(bot):
         if await require(inter, bot.is_setup_admin, "Administrator permission"):
             await set_channel(inter, "CHAT_CHANNEL_ID", "chat_channel", channel, "Chat")
 
-    @setup.command(name="shell", description="Choose the PRIVATE channel for the server shell (owner only, empty = off)")
+    @botg.command(name="shell", description="Choose the PRIVATE channel for the server shell (owner only, empty = off)")
     async def setup_shell(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None):
         if not await require(inter, bot.is_owner, "to be the owner of this Discord server"):
             return
@@ -2445,7 +2498,7 @@ def register_commands(bot):
         if await set_channel(inter, "SHELL_CHANNEL_ID", "shell_channel", channel, "Shell") and channel:
             await channel.send(embed=shell_help_embed())
 
-    @setup.command(name="admin-role", description="Role that may use admin commands (leave empty = Manage Server permission)")
+    @botg.command(name="admin-role", description="Role that may use admin commands (leave empty = Manage Server permission)")
     async def setup_role(inter: discord.Interaction, role: Optional[discord.Role] = None):
         if not await require(inter, bot.is_setup_admin, "Administrator permission"):
             return
@@ -2454,7 +2507,7 @@ def register_commands(bot):
         await inter.response.send_message(embed=ok_embed(
             "Admin role set", role.mention if role else "Anyone with the **Manage Server** permission"))
 
-    @setup.command(name="shell-user", description="Allow or remove someone in the shell channel (owner only)")
+    @botg.command(name="shell-user", description="Allow or remove someone in the shell channel (owner only)")
     @app_commands.choices(action=[app_commands.Choice(name="allow", value="add"),
                                   app_commands.Choice(name="remove", value="remove")])
     async def setup_shell_user(inter: discord.Interaction, action: app_commands.Choice[str], user: discord.User):
@@ -2468,7 +2521,7 @@ def register_commands(bot):
         await inter.response.send_message(embed=ok_embed("Shell access updated", "%s %s use the shell channel." % (
             user.mention, "can now" if action.value == "add" else "can no longer")), ephemeral=True)
 
-    @setup.command(name="show", description="Show the current settings")
+    @botg.command(name="settings", description="Show all current settings")
     async def setup_show(inter: discord.Interaction):
         def ch(cid):
             return "<#%d>" % cid if cid else "*off*"
@@ -2551,7 +2604,7 @@ def register_commands(bot):
             channel.mention, warn, missing_perms(channel))))
         await bot.refresh_info()
 
-    @setup.command(name="status", description="The bot's status line: a new server fact or stat every so often")
+    @botg.command(name="status-line", description="The bot's status line: a new server fact or stat every so often")
     @app_commands.describe(enabled="Show server facts and stats in the bot's status",
                            minutes="Minutes between new facts (5-1440, default 60)")
     async def setup_status(inter: discord.Interaction, enabled: Optional[bool] = None,

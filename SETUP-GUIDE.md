@@ -59,7 +59,7 @@ Anyone can type `/7dtd info` to see the same card privately.
    ```
 
 ### B3. The status line
-The bot's status in the member list shows a new fact or stat about the server every hour (players online, blood moon, top zombie slayer, total kills…). When the server is offline or starting, it shows that instead. This is on by default. Change how often with `/7dtd setup status minutes:30`, or turn it off with `/7dtd setup status enabled:False`.
+The bot's status in the member list shows a new fact or stat about the server every hour (players online, blood moon, top zombie slayer, total kills…). When the server is offline or starting, it shows that instead. This is on by default. Change how often with `/bot status-line minutes:30`, or turn it off with `/bot status-line enabled:False`.
 
 ### B4. Quick test
 - `/7dtd info`: shows the card.
@@ -92,9 +92,9 @@ Claude reads the server's status and newest errors, then explains what's wrong a
 
 New versions are published to **github.com/LordCookiies/oversalted**. The bot checks there regularly, installs a new version by itself and restarts (about a minute). If the new version doesn't start, the old one comes back automatically. You'll see a message about it in the console channel.
 
-- Check right now: `/7dtd bot-update`
+- Check right now: `/bot update`
 - Only want to be told, not auto-install? Set `AUTO_UPDATE_BOT=false` (Part H).
-- Without GitHub: `/7dtd bot-update` with a new `install.sh` attached in the **file** option also works.
+- Without GitHub: `/bot update` with a new `install.sh` attached in the **file** option also works.
 
 ---
 
@@ -138,7 +138,7 @@ The damaged files are never deleted. They're moved to `/opt/7dtd-discord/world-b
 
 ## Part G: All commands
 
-Type **`/7dtd help`** in Discord any time: pick a category in its menu to see the commands, including handy game console commands. 🔒 = admins, 👑 = server owner / Discord admins.
+Type **`/help`** in Discord any time: pick a category in its menu to see the commands, including handy game console commands. 🔒 = admins, 👑 = server owner / Discord admins.
 
 | Command | What it does |
 |---|---|
@@ -155,9 +155,11 @@ Type **`/7dtd help`** in Discord any time: pick a category in its menu to see th
 | `/7dtd cmd <command>` 🔒 | Run any console command and see the result |
 | `/7dtd slap <player>` | Slap someone with something random (anyone can use it) |
 | `/7dtd spawn` · `horde` · `airdrop` · `time` 🔒 | Fun: send chickens, hordes, supply drops, skip to morning or night |
-| `/7dtd bot-update` 👑 | Update the bot (from GitHub, or attach a new `install.sh`) |
-| `/7dtd setup console / chat / shell / backups / info / status` 👑 | Pick channels (leave empty to turn off) |
-| `/7dtd setup admin-role / shell-user / show` 👑 | Permissions and an overview of all settings |
+| `/bot update` 👑 | Update the bot (from GitHub, or attach a new `install.sh`) |
+| `/7dtd setup console / chat / backups / info` 👑 | Pick the game channels (leave empty to turn off) |
+| `/bot shell / shell-user / admin-role` 👑 | Shell channel and permissions |
+| `/bot status-line` 👑 | Server facts in the bot's status |
+| `/bot settings` | Overview of all settings |
 
 In the **console channel**, admins can type any server command (`saveworld`, `say hi`…). In the **chat channel** you talk with players in game. In the private **shell channel** you get a shell on the container.
 
@@ -165,7 +167,7 @@ In the **console channel**, admins can type any server command (`saveworld`, `sa
 
 ## Part H: Settings
 
-Most settings change from Discord with `/7dtd setup …`. The rest are in `/opt/7dtd-discord/config.env`. Edit it with `pct exec 114 -- nano /opt/7dtd-discord/config.env`, then restart with `pct exec 114 -- systemctl restart 7dtd-discord`.
+Most settings change from Discord with `/7dtd setup …` and `/bot …`. The rest are in `/opt/7dtd-discord/config.env`. Edit it with `pct exec 114 -- nano /opt/7dtd-discord/config.env`, then restart with `pct exec 114 -- systemctl restart 7dtd-discord`.
 
 | Setting | Default | Meaning |
 |---|---|---|

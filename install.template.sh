@@ -535,7 +535,7 @@ EOF
   fi
   [[ $SHARED_BOT == true ]] && ok "Shared bot: your other bot keeps working and keeps its own commands and status"
 
-  echo "   Channels can also be picked later in Discord with: /7dtd setup console / chat / shell"
+  echo "   Channels can also be picked later in Discord with: /7dtd setup console / chat and /bot shell"
   ask_id CONSOLE_CHANNEL_ID "Channel ID for the server CONSOLE (admins only, Enter = later)" optional
   while :; do
     ask_id CHAT_CHANNEL_ID "Channel ID for in-game CHAT relay (Enter = later)" optional
@@ -767,7 +767,7 @@ DISCORD_TOKEN=${DISCORD_TOKEN}
 CONSOLE_CHANNEL_ID=${CONSOLE_CHANNEL_ID}
 CHAT_CHANNEL_ID=${CHAT_CHANNEL_ID}
 ADMIN_ROLE_ID=${ADMIN_ROLE_ID}
-# Private channel with a shell on this machine (set it with /7dtd setup shell); extra allowed user IDs
+# Private channel with a shell on this machine (set it with /bot shell); extra allowed user IDs
 SHELL_CHANNEL_ID=
 SHELL_USER_IDS=
 
@@ -787,11 +787,11 @@ CHAT_FORMAT=[5865F2][Discord][-] {name}: {message}
 RELAY_ALL_CHAT=false
 # true = this token is also used by another bot program (don't change the bot's status text)
 SHARED_BOT=${SHARED_BOT:-false}
-# Name of the slash command group: /7dtd status, /7dtd players, ...
+# Name of the game command group: /7dtd status, /7dtd players, ... (also BOT_COMMAND=bot, HELP_COMMAND=help)
 COMMAND_NAME=7dtd
 RUN_USER=root
 
-# The bot updates itself from here (/7dtd bot-update). AUTO_UPDATE_BOT=false = only announce new versions
+# The bot updates itself from here (/bot update). AUTO_UPDATE_BOT=false = only announce new versions
 UPDATE_URL=${DEFAULT_UPDATE_URL}
 AUTO_UPDATE_BOT=true
 BOT_UPDATE_CHECK_HOURS=6
@@ -818,7 +818,7 @@ else
 fi
 apply_update_conf
 if [[ $DEFAULT_UPDATE_URL == http* ]] && ! grep -q '^UPDATE_URL=' "$APP_DIR/config.env"; then
-  printf '\n# The bot updates itself from here (/7dtd bot-update). AUTO_UPDATE_BOT=false = only announce new versions\n' >>"$APP_DIR/config.env"
+  printf '\n# The bot updates itself from here (/bot update). AUTO_UPDATE_BOT=false = only announce new versions\n' >>"$APP_DIR/config.env"
   set_conf UPDATE_URL "$DEFAULT_UPDATE_URL"
   set_conf AUTO_UPDATE_BOT true
   set_conf BOT_UPDATE_CHECK_HOURS 6
@@ -893,13 +893,14 @@ if [[ -n ${BOT_ID:-} && ${SHARED_BOT:-false} != true ]]; then
   echo "  ${C}https://discord.com/oauth2/authorize?client_id=${BOT_ID}&scope=bot+applications.commands&permissions=84032${N}"
 fi
 cat <<EOF
-  • Pick/change channels in Discord:  /7dtd setup console | chat | shell | admin-role
+  • Pick/change channels in Discord:  /7dtd setup console | chat   and   /bot shell | admin-role
   • Console channel: live server log; admins can type any console command there.
   • Chat channel:    talk to players in game, and see joins/leaves/deaths.
   • Shell channel:   a shell on this machine, for the Discord server owner only.
-  • Commands:        /7dtd help | status | players | server | update | kick | ban | unban | announce
-                     /7dtd slap | spawn | horde | airdrop | time | cmd | bot-update
-                     /7dtd repair | diagnose | backup | info
+  • All commands:    /help
+  • Game server:     /7dtd status | players | server | update | kick | ban | unban | announce
+                     /7dtd slap | spawn | horde | airdrop | time | cmd | repair | diagnose | backup | info
+  • The bot itself:  /bot settings | update | status-line | admin-role | shell | shell-user
   • The bot keeps itself up to date (AUTO_UPDATE_BOT in config.env).
   • In this container's shell:  7dtd repair | scan | backup | diagnose
 

@@ -10,9 +10,10 @@ Manage your 7 Days to Die dedicated server from Discord:
 - **World backups**: every 6 hours, before updates and repairs; posted in a Discord channel when they fit.
 - **Info display**: address, password, players, blood moon, stats and facts in one live message.
 - **Claude** (optional): `/7dtd diagnose` explains what's wrong.
-- **Help menu**: `/7dtd help` shows every command by category, with a menu to browse them.
+- **Help menu**: `/help` shows every command by category, with a menu to browse them.
+- **Commands**: game server commands under `/7dtd`, general ones under `/bot` (`/bot settings`, `/bot update`, …).
 - **Status facts**: the bot's status shows a new server fact or stat every hour.
-- **Updates itself**: new versions are downloaded from `UPDATE_URL` and installed automatically, with automatic rollback if the new version doesn't start (`/7dtd bot-update` to do it by hand).
+- **Updates itself**: new versions are downloaded from `UPDATE_URL` and installed automatically, with automatic rollback if the new version doesn't start (`/bot update` to do it by hand).
 - **Works with your existing bot**: it can share that bot's token without touching its commands.
 
 It uses the server's built-in telnet console, so the game needs no mods.
