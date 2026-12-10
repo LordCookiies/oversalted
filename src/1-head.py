@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""
+7 Days to Die <-> Discord bridge
+================================
+* Streams the live server console (via the built-in telnet port) into a Discord channel.
+* Anything an admin types in that console channel is run as a server console command.
+* Two-way chat relay: in-game global chat / join / leave / death messages <-> a Discord channel.
+* Optional private "shell" channel: a real shell on the machine/container, for the owner only.
+* Slash commands under /7dtd: status, players, cmd, server, kick, ban, unban, announce,
+  slap, spawn, horde, airdrop, time, update, bot-update, repair, diagnose, backup, info,
+  help, and /7dtd setup ... to pick channels from Discord.
+* Watches the game log: says when the server is ready, warns when it gets stuck while starting.
+* World backups (also posted in Discord when they fit) and an all-in-one repair for damaged world files.
+* Live info display (address, password, players, stats) and optional Claude diagnosis.
+* Everything the bot posts is a (colour-coded) embed.
+* Can share its bot token with another bot program: commands are added without
+  touching that bot's own commands, and are re-added if the other bot removes them.
+
+Configuration is read from a KEY=VALUE file (default: config.env next to this script).
+Settings changed with /7dtd setup are written back to that file.
+"""
+import asyncio
+import collections
+import getpass
+import logging
+import os
+import pwd
+import random
+import re
+import shutil
+import signal
+import sys
+import time
+from typing import Optional
+
+import discord
+from discord import app_commands
+
+log = logging.getLogger("7dtd-discord")
+
+BOT_VERSION = "2.2.0"
+
+# --------------------------------------------------------------------------- config
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+        raw = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.rstrip("\r\n")
+                    if not line.strip() or line.lstrip().startswith("#") or "=" not in line:
+                        continue
+                    key, value = line.split("=", 1)
+                    raw[key.strip()] = value
+        except FileNotFoundError:
+            log.warning("Config file %s not found, using environment only", path)
+
+        def get(key, default=""):
+            return os.environ.get(key, raw.get(key, default)).strip()
+
+        def get_int(key, default=0):
+            value = get(key, str(default))
+            try:
+                return int(value) if value else default
+            except ValueError:
+                raise SystemExit("Config error: %s must be a number, got %r" % (key, value))
+
+        self.token = get("DISCORD_TOKEN")
+        self.console_channel = get_int("CONSOLE_CHANNEL_ID")
+        self.chat_channel = get_int("CHAT_CHANNEL_ID")
+        self.shell_channel = get_int("SHELL_CHANNEL_ID")
+        self.admin_role = get_int("ADMIN_ROLE_ID")
+        self.shell_users = {int(x) for x in re.findall(r"\d+", get("SHELL_USER_IDS"))}
+        self.telnet_host = get("TELNET_HOST", "127.0.0.1")
+        self.telnet_port = get_int("TELNET_PORT", 8081)
+        self.telnet_password = get("TELNET_PASSWORD")
+        self.start_cmd = get("START_CMD")
+        self.stop_cmd = get("STOP_CMD")
+        self.restart_cmd = get("RESTART_CMD")
+        self.console_exclude = get("CONSOLE_EXCLUDE")
+        # colour-coded console (Discord "ansi" code blocks)
+        self.console_colors = get("CONSOLE_COLORS", "true").lower() not in ("0", "false", "no")
+        self.chat_format = get("CHAT_FORMAT", "[5865F2][Discord][-] {name}: {message}")
+        self.relay_all_chat = get("RELAY_ALL_CHAT", "false").lower() in ("1", "true", "yes")
+        # SHARED_BOT=true: the token is also used by another bot program -> don't touch the bot's status text
+        self.shared_bot = get("SHARED_BOT", "false").lower() in ("1", "true", "yes")
+        self.command_name = get("COMMAND_NAME", "7dtd").lower()
+        # game updates (/7dtd update)
+        self.server_dir = get("SERVER_DIR")              # folder with 7DaysToDieServer.x86_64
+        self.game_user = get("GAME_USER", "root")        # Linux user that owns the game files
+        self.steamcmd = get("STEAMCMD")                  # path to steamcmd(.sh)
+        self.steam_branch = get("STEAM_BRANCH")          # empty = keep the branch that is installed
+        self.update_cmd = get("UPDATE_CMD")              # e.g. LinuxGSM "sdtdserver update" (used instead of steamcmd)
+        self.server_config_file = get("SERVER_CONFIG_FILE")  # protected during updates
+        # bot self-updates (/7dtd bot-update): where new versions are downloaded from
+        self.update_url = get("UPDATE_URL").rstrip("/")
+        self.auto_update_bot = get("AUTO_UPDATE_BOT", "true").lower() in ("1", "true", "yes")
+        try:
+            self.bot_update_check_hours = float(get("BOT_UPDATE_CHECK_HOURS", "6") or 0)
+        except ValueError:
+            self.bot_update_check_hours = 6.0
+        try:
+            self.update_check_hours = float(get("UPDATE_CHECK_HOURS", "6") or 0)
+        except ValueError:
+            self.update_check_hours = 6.0
+
+        def get_bool(key, default):
+            return get(key, "true" if default else "false").lower() in ("1", "true", "yes", "on")
+
+        def get_float(key, default):
+            try:
+                return float(get(key, str(default)) or 0)
+            except ValueError:
+                return float(default)
+        # world: startup watch, backups, repair
+        self.log_file = get("LOG_FILE")                      # empty = found automatically
+        self.save_dir = get("SAVE_DIR")                      # empty = found from serverconfig.xml
+        self.backup_dir = get("BACKUP_DIR")                  # empty = <bot folder>/world-backups
+        self.backup_hours = get_float("BACKUP_HOURS", 6)
+        self.backup_keep = get_int("BACKUP_KEEP", 8)
+        self.backup_channel = get_int("BACKUP_CHANNEL_ID")
+        self.backup_upload = get_bool("BACKUP_UPLOAD", True)
+        self.backup_upload_max_parts = get_int("BACKUP_UPLOAD_MAX_PARTS", 8)
+        self.auto_repair = get_bool("AUTO_REPAIR", True)
+        self.startup_warn_minutes = get_float("STARTUP_WARN_MINUTES", 20)
+        self.disk_warn_percent = get_float("DISK_WARN_PERCENT", 90)
+        # info display
+        self.info_channel = get_int("INFO_CHANNEL_ID")
+        self.info_message = get_int("INFO_MESSAGE_ID")
+        self.server_address = get("SERVER_ADDRESS")
+        self.show_password = get_bool("SHOW_PASSWORD", True)
+        # Claude (/7dtd diagnose), optional
+        self.anthropic_key = get("ANTHROPIC_API_KEY")
+        self.claude_model = get("CLAUDE_MODEL", "claude-opus-5-5")
+        self.ai_auto_diagnose = get_bool("AI_AUTO_DIAGNOSE", True)
+        # the bot's status line in the member list: a new server fact or stat every STATUS_MINUTES
+        self.status_facts = get_bool("STATUS_FACTS", True)
+        self.status_minutes = max(5.0, get_float("STATUS_MINUTES", 60))
+
+    def save(self, key, value):
+        """Write KEY=value into the config file (replacing an existing line)."""
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except FileNotFoundError:
+            lines = []
+        out, done = [], False
+        for line in lines:
+            if not line.lstrip().startswith("#") and "=" in line and line.split("=", 1)[0].strip() == key:
+                if not done:
+                    out.append("%s=%s" % (key, value))
+                    done = True
+                continue
+            out.append(line)
+        if not done:
+            out.append("%s=%s" % (key, value))
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(out) + "\n")
+        os.replace(tmp, self.path)
+
+

@@ -58,7 +58,10 @@ Anyone can type `/7dtd info` to see the same card privately.
    /7dtd backup now
    ```
 
-### B3. Quick test
+### B3. The status line
+The bot's status in the member list shows a new fact or stat about the server every hour (players online, blood moon, top zombie slayer, total kills…). When the server is offline or starting, it shows that instead. This is on by default. Change how often with `/7dtd setup status minutes:30`, or turn it off with `/7dtd setup status enabled:False`.
+
+### B4. Quick test
 - `/7dtd info`: shows the card.
 - `/7dtd backup list`: shows your backup.
 - `/7dtd diagnose`: runs a health check (with Claude's explanation once Part C is done).
@@ -135,7 +138,7 @@ The damaged files are never deleted. They're moved to `/opt/7dtd-discord/world-b
 
 ## Part G: All commands
 
-Type **`/7dtd help`** in Discord any time. 🔒 = admins, 👑 = server owner / Discord admins.
+Type **`/7dtd help`** in Discord any time: pick a category in its menu to see the commands, including handy game console commands. 🔒 = admins, 👑 = server owner / Discord admins.
 
 | Command | What it does |
 |---|---|
@@ -153,7 +156,7 @@ Type **`/7dtd help`** in Discord any time. 🔒 = admins, 👑 = server owner / 
 | `/7dtd slap <player>` | Slap someone with something random (anyone can use it) |
 | `/7dtd spawn` · `horde` · `airdrop` · `time` 🔒 | Fun: send chickens, hordes, supply drops, skip to morning or night |
 | `/7dtd bot-update` 👑 | Update the bot (from GitHub, or attach a new `install.sh`) |
-| `/7dtd setup console / chat / shell / backups / info` 👑 | Pick channels (leave empty to turn off) |
+| `/7dtd setup console / chat / shell / backups / info / status` 👑 | Pick channels (leave empty to turn off) |
 | `/7dtd setup admin-role / shell-user / show` 👑 | Permissions and an overview of all settings |
 
 In the **console channel**, admins can type any server command (`saveworld`, `say hi`…). In the **chat channel** you talk with players in game. In the private **shell channel** you get a shell on the container.
@@ -175,6 +178,8 @@ Most settings change from Discord with `/7dtd setup …`. The rest are in `/opt/
 | `AUTO_UPDATE_BOT` | `true` | Install bot updates by itself (`false` = only announce them) |
 | `DISK_WARN_PERCENT` | `90` | Warn in Discord when the disk is this full |
 | `STARTUP_WARN_MINUTES` | `20` | Warn when the server is still loading after this long |
+| `STATUS_FACTS` | `true` | A new server fact or stat in the bot's status line |
+| `STATUS_MINUTES` | `60` | Minutes between new status facts |
 | `SAVE_DIR` · `LOG_FILE` | *(automatic)* | Only if the bot can't find the world folder or game log by itself |
 
 ---

@@ -4,6 +4,8 @@
 # The self-update address comes from update-url.txt (e.g. https://raw.githubusercontent.com/OWNER/REPO/main)
 set -euo pipefail
 cd "$(dirname "$0")"
+# bot.py is made from the parts in src/ (in name order)
+if [[ -d src ]]; then cat src/*.py > bot.py; fi
 python3 - <<'PY'
 import re
 t = open("install.template.sh").read()

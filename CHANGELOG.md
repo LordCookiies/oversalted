@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.0
+- New `/7dtd help`: an overview with categories and a menu to browse them (Server info, Fun, Players & chat, Server control, Fix & backups, Setup, Game console commands, Channels & automatic). It shows which commands you may use, and `category:` jumps straight to one.
+- The bot's status in the member list now shows a new server fact or stat every hour (players online, blood moon, top zombie slayer, total kills…), and the server state when it's offline, starting or stuck.
+- `/7dtd setup status`: turn the status facts on or off and choose how often they change.
+
 ## 2.1.0
 - The bot watches the game's log: it says when the server is starting, when players can join, and warns when it gets stuck while loading.
 - `/7dtd repair` (and `7dtd repair` in the container's shell): finds damaged world files, restores them from backups (or resets those areas only if you allow it), restarts the server and checks it loads.

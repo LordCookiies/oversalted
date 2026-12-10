@@ -795,7 +795,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.1.0"
+BOT_VERSION = "2.2.0"
 
 # --------------------------------------------------------------------------- config
 
@@ -893,6 +893,9 @@ class Config:
         self.anthropic_key = get("ANTHROPIC_API_KEY")
         self.claude_model = get("CLAUDE_MODEL", "claude-opus-5-5")
         self.ai_auto_diagnose = get_bool("AI_AUTO_DIAGNOSE", True)
+        # the bot's status line in the member list: a new server fact or stat every STATUS_MINUTES
+        self.status_facts = get_bool("STATUS_FACTS", True)
+        self.status_minutes = max(5.0, get_float("STATUS_MINUTES", 60))
 
     def save(self, key, value):
         """Write KEY=value into the config file (replacing an existing line)."""
@@ -1823,8 +1826,8 @@ class Stats:
 
 
 ZOMBIE_SPEED = {"0": "walk", "1": "jog", "2": "run", "3": "sprint", "4": "go nightmare-fast"}
-DROP_ON_DEATH = {"0": "keep everything", "1": "drop everything", "2": "drop their toolbelt",
-                 "3": "drop their backpack", "4": "lose everything (deleted!)"}
+DROP_ON_DEATH = {"0": "keep everything", "1": "drop everything", "2": "drop your toolbelt",
+                 "3": "drop your backpack", "4": "lose everything (deleted!)"}
 PVP_MODE = {"0": "no player killing", "1": "only allies can hurt each other", "2": "only strangers can hurt each other",
             "3": "everyone can kill everyone"}
 
@@ -2462,6 +2465,8 @@ class Bridge(discord.Client):
         self._notified_build = None
         self.bot_updating = False
         self._notified_bot = None
+        self._status_text, self._status_at, self._status_state = "", 0.0, None
+        self._status_shown, self._status_recent = None, collections.deque(maxlen=6)
         self.world_init()
 
     # ---- lifecycle
@@ -2469,8 +2474,7 @@ class Bridge(discord.Client):
         register_commands(self)
         self.loop.create_task(self.telnet.run())
         self.loop.create_task(self.flusher())
-        if not self.cfg.shared_bot:
-            self.loop.create_task(self.presence_loop())
+        self.loop.create_task(self.status_loop())
         self.loop.create_task(self.command_watchdog())
         self.loop.create_task(self.update_check_loop())
         self.loop.create_task(self.bot_update_loop())
@@ -2588,14 +2592,12 @@ class Bridge(discord.Client):
                          RED, footer=reason)
         self._announced = up
         self.notes.append(note)
-        if self.cfg.shared_bot:
-            return
         # run in the background: the telnet reader must not wait on this
         asyncio.get_running_loop().create_task(self._safe_presence())
 
     async def _safe_presence(self):
         try:
-            await self.update_presence()
+            await self.refresh_status()
         except Exception:
             log.debug("presence update failed", exc_info=True)
 
@@ -2712,25 +2714,87 @@ class Bridge(discord.Client):
         close()
         await send_embeds(ch, embeds[-10:])
 
-    async def presence_loop(self):
+    # ---- status line in the member list ("Playing …" / custom status)
+    STATUS_BY_STATE = {
+        "offline": ("\U0001F534 Server offline", "dnd"),
+        "starting": ("\U0001F7E1 Server is starting…", "idle"),
+        "stuck": ("\U0001F534 Server stuck while starting · admins are on it", "dnd"),
+        "repairing": ("\U0001F6E0 Repairing the world…", "idle"),
+        "updating": ("\u2B07 Updating the game…", "idle"),
+    }
+
+    async def status_loop(self):
         await self.wait_until_ready()
+        await asyncio.sleep(20)          # let the first stats poll finish
         while not self.is_closed():
             try:
-                await self.update_presence()
+                await self.refresh_status()
             except Exception:
-                log.debug("presence update failed", exc_info=True)
-            await asyncio.sleep(60)
+                log.debug("status update failed", exc_info=True)
+            await asyncio.sleep(30)
 
-    async def update_presence(self):
+    def status_candidates(self):
+        """Short plain-text facts and stats for the status line (max 128 characters each)."""
+        props = xml_props(find_server_config(self.cfg))
+        out = []
+        total, _ = parse_players(self._lp_cache) if self._lp_cache else (0, [])
+        if total:
+            out.append("\U0001F465 %d/%s survivors online right now" % (total, props.get("ServerMaxPlayerCount", "?")))
+        day, clock = self._game_time
+        if day:
+            freq = int(props.get("BloodMoonFrequency") or 7) or 7
+            left = (freq - day % freq) % freq
+            out.append("\U0001F315 Blood moon TONIGHT · day %d" % day if left == 0 else
+                       "\U0001F4C5 Day %d · blood moon in %d day%s" % (day, left, "" if left == 1 else "s"))
+        if self.cfg.server_address:
+            out.append("\U0001F310 Join us: %s" % self.cfg.server_address)
+        if self.watch.ready_at and self.server_state() == "ready":
+            up = time.time() - self.watch.ready_at
+            if up > 3600:
+                out.append("\u23F1 Online for %s without a break" % ago(up))
+        players = self.stats.data.get("players", {}).values()
+        kills = sum(p.get("zombies", 0) for p in players)
+        if kills:
+            out.append("\U0001F9DF %s zombies killed on this server so far" % format(kills, ","))
+        played = sum(p.get("time", 0) for p in players)
+        if played > 3600:
+            out.append("\u231B %s survived here in total" % ago(played))
+        deaths = sum(p.get("deaths", 0) for p in players)
+        if deaths:
+            out.append("\u26B0 %s deaths on this server. Respect the dead." % format(deaths, ","))
+        for f in server_facts(props, self.stats):
+            out.append(re.sub(r"\*\*|\\", "", f))
+        return [t[:128] for t in out if t]
+
+    def pick_status_fact(self):
+        cands = self.status_candidates()
+        if not cands:
+            return "\U0001F9DF 7 Days to Die · /%s help" % self.cfg.command_name
+        fresh = [t for t in cands if t.split(" ")[0] not in self._status_recent] or cands
+        text = random.choice(fresh)
+        self._status_recent.append(text.split(" ")[0])   # don't repeat the same kind of fact soon
+        return text
+
+    async def refresh_status(self):
         if not self.is_ready():
             return
-        if not self.telnet.connected:
-            await self.change_presence(status=discord.Status.dnd, activity=discord.Game("Server offline"))
+        if not self.cfg.status_facts:
+            if self._status_shown is not None:
+                self._status_shown = None
+                await self.change_presence(status=discord.Status.online, activity=None)
             return
-        total, _ = parse_players(await self.telnet.run_command("lp", quiet=True))
-        day, clock = parse_time(await self.telnet.run_command("gettime", quiet=True))
-        text = "%d online" % total + (" · Day %d %s" % (day, clock) if day else "")
-        await self.change_presence(status=discord.Status.online, activity=discord.Game(text))
+        state = self.server_state()
+        if state == "ready":
+            if (self._status_state != "ready" or not self._status_text
+                    or time.time() - self._status_at >= self.cfg.status_minutes * 60):
+                self._status_text, self._status_at = self.pick_status_fact(), time.time()
+            text, status = self._status_text, "online"
+        else:
+            text, status = self.STATUS_BY_STATE.get(state, ("\u2754 Server status unknown", "idle"))
+        self._status_state = state
+        if (text, status) != self._status_shown:
+            await self.change_presence(status=discord.Status(status), activity=discord.CustomActivity(name=text))
+            self._status_shown = (text, status)
 
     # ---- game updates
     def updates_configured(self):
@@ -3666,54 +3730,178 @@ def register_commands(bot):
         return "by %s" % inter.user.display_name
 
     # ---------------- help
-    @group.command(name="help", description="Show everything this bot can do")
-    async def help_cmd(inter: discord.Interaction):
-        u = inter.user
-        role = "server owner" if bot.is_owner(u) else "admin" if bot.is_admin(u) else "player"
-        e = discord.Embed(
-            title="\U0001F9DF 7 Days to Die bot",
-            description="Manage the server, chat with players and have some fun.\nYou are: **%s**" % role,
-            color=BLURPLE)
-        e.add_field(name="\U0001F4CA Info", inline=False, value=(
-            "`/%s status` · server status, game time, next blood moon, players\n"
-            "`/%s players` · who's online\n"
-            "`/%s info` · address, password, players and stats\n"
-            "`/%s help` · this message" % (N, N, N, N)))
-        e.add_field(name="\U0001F3AE Fun", inline=False, value=(
-            "`/%s slap <player>` · slap someone in game chat *(everyone)*\n"
-            "`/%s spawn <player> <creature> <amount>` · send visitors (try 10 chickens) \U0001F512\n"
-            "`/%s horde` · send a wandering horde \U0001F512\n"
-            "`/%s airdrop` · drop a supply crate \U0001F512\n"
-            "`/%s time morning|night` · skip ahead in time \U0001F512" % (N, N, N, N, N)))
-        e.add_field(name="\U0001F6E1 Admin", inline=False, value=(
-            "`/%s server start|stop|restart` · control the game server \U0001F512\n"
-            "`/%s update` · update the game to the newest version \U0001F512\n"
-            "`/%s kick` · `/%s ban` · `/%s unban` · manage players \U0001F512\n"
-            "`/%s announce <message>` · big message in game \U0001F512\n"
-            "`/%s cmd <command>` · run any console command and see the result \U0001F512" % (N, N, N, N, N, N, N)))
-        e.add_field(name="\U0001F6E0 Fix & backups", inline=False, value=(
-            "`/%s repair` · server stuck while starting? Repairs damaged world files \U0001F512\n"
-            "`/%s diagnose` · check the server and let Claude explain what's wrong \U0001F512\n"
-            "`/%s backup now|list` · world backups \U0001F512\n"
-            "`/%s backup restore` · put a whole backup back \U0001F451" % (N, N, N, N)))
-        e.add_field(name="⚙ Setup", inline=False, value=(
-            "`/%s setup console|chat|shell` · pick channels \U0001F451\n"
-            "`/%s setup admin-role` · who counts as admin \U0001F451\n"
-            "`/%s setup shell-user` · who may use the shell \U0001F451\n"
-            "`/%s setup backups` · channel for world backups \U0001F451\n"
-            "`/%s setup info` · live info display (address, password, stats) \U0001F451\n"
-            "`/%s setup show` · current settings\n"
-            "`/%s bot-update` · update this bot to its newest version \U0001F451" % (N, N, N, N, N, N, N)))
+    # categories: (key, emoji, title, one-line summary, [command paths])
+    HELP_CATEGORIES = [
+        ("info", "\U0001F4CA", "Server info", "Is it up, who's on and how to join",
+         ["status", "players", "info", "help"]),
+        ("fun", "\U0001F3AE", "Fun", "Chickens, hordes, supply drops and slaps",
+         ["slap", "spawn", "horde", "airdrop", "time"]),
+        ("players", "\U0001F465", "Players & chat", "Kick, ban, announce and console commands",
+         ["kick", "ban", "unban", "announce", "cmd"]),
+        ("server", "\U0001F5A5", "Server control", "Start, stop, restart and update the game",
+         ["server", "update"]),
+        ("fix", "\U0001F6E0", "Fix & backups", "Repair a stuck server, backups, Claude's check-up",
+         ["repair", "diagnose", "backup now", "backup list", "backup restore"]),
+        ("setup", "⚙", "Setup", "Channels, permissions, status line, bot updates",
+         ["setup console", "setup chat", "setup shell", "setup admin-role", "setup shell-user",
+          "setup backups", "setup info", "setup status", "setup show", "bot-update"]),
+    ]
+    OWNER_CMDS = {"backup restore", "bot-update"}
+    EVERYONE_CMDS = {"status", "players", "info", "help", "slap", "setup show"}
+    GAME_CONSOLE = [
+        ("saveworld", "save the world right now"),
+        ("lp", "list players with position, level and ping"),
+        ("say \"hello\"", "message everyone in game"),
+        ("gettime · settime 7 8 0", "show / set the time (day 7, 08:00)"),
+        ("weather · weather rain 1", "show or change the weather"),
+        ("admin add <player> 0", "make someone a game admin"),
+        ("teleportplayer <player> <x> <y> <z>", "teleport a player"),
+        ("give <player> <item> <count>", "give an item (e.g. `ammo9mmBulletBall 100`)"),
+        ("buff <player> <buff>", "add a buff (e.g. `buffDrunkLv3`)"),
+        ("killall", "kill all zombies and animals"),
+        ("mem", "memory use, FPS, chunks and zombies"),
+        ("shutdown", "save and stop the server"),
+        ("help", "every console command of the game"),
+    ]
 
-        def ch(cid):
-            return "<#%d>" % cid if cid else "*not set*"
-        e.add_field(name="\U0001F4E1 Channels", inline=False, value=(
-            "%s **console** · live server log; admins type console commands here\n"
-            "%s **chat** · talk with players in game\n"
-            "%s **shell** · a shell on the server (owner only)" % (
-                ch(bot.cfg.console_channel), ch(bot.cfg.chat_channel), ch(bot.cfg.shell_channel))))
-        e.set_footer(text="\U0001F512 = admins only   \U0001F451 = Discord admins / owner   ·   bot v%s" % BOT_VERSION)
-        await inter.response.send_message(embed=e, ephemeral=True)
+    def help_level(path):
+        if path.startswith("setup ") and path != "setup show" or path in OWNER_CMDS:
+            return "owner"
+        return "all" if path in EVERYONE_CMDS else "admin"
+
+    def help_allowed(user, level):
+        return level == "all" or (level == "admin" and bot.is_admin(user)) or bot.is_setup_admin(user)
+
+    def help_commands():
+        """{path: (usage, description)} for every command, read from the real commands."""
+        out = {}
+        for c in group.walk_commands():
+            if isinstance(c, app_commands.Group):
+                continue
+            path = c.qualified_name.split(" ", 1)[1]
+            args = []
+            for p in c.parameters:
+                if p.choices:
+                    word = "|".join(str(ch.value) for ch in p.choices)
+                else:
+                    word = p.display_name
+                args.append(("<%s>" if p.required else "[%s]") % word)
+            desc = re.sub(r"\s*\((admin|owner|everyone)[^)]*\)", "", c.description)
+            out[path] = (("/%s %s %s" % (N, path, " ".join(args))).strip(), desc)
+        return out
+
+    def help_role(user):
+        return ("server owner \U0001F451" if bot.is_setup_admin(user) else
+                "admin \U0001F512" if bot.is_admin(user) else "player")
+
+    def help_overview(user):
+        cmds = help_commands()
+        e = discord.Embed(
+            title="\U0001F9DF 7 Days to Die bot · Help",
+            description=("Everything this bot can do, sorted by topic.\n"
+                         "**Pick a category in the menu below** to see its commands.\n\nYou are: **%s**" % help_role(user)),
+            color=BLURPLE)
+        if bot.cfg.server_address:
+            props = xml_props(find_server_config(bot.cfg))
+            e.add_field(name="\U0001F310 Join the server", inline=False, value="`%s` · port `%s`%s" % (
+                bot.cfg.server_address, props.get("ServerPort", "26900"),
+                " · password: `/%s info`" % N if props.get("ServerPassword") else ""))
+        for key, emoji, title, summary, paths in HELP_CATEGORIES:
+            have = [p for p in paths if p in cmds]
+            mine = sum(1 for p in have if help_allowed(user, help_level(p)))
+            e.add_field(name="%s %s" % (emoji, title),
+                        value="%s\n*%d command%s%s*" % (summary, len(have), "" if len(have) == 1 else "s",
+                                                       "" if mine == len(have) else ", %d for you" % mine))
+        e.add_field(name="\U0001F4BB Game console", value="Handy game commands for `/%s cmd`\n*%d commands*" % (
+            N, len(GAME_CONSOLE)))
+        e.add_field(name="\U0001F4E1 Channels & automatic", value="What the bot posts and does by itself")
+        e.set_footer(text="\U0001F512 admins   \U0001F451 server owner   ·   bot v%s" % BOT_VERSION)
+        return e
+
+    def help_category(user, key):
+        cmds = help_commands()
+        if key == "console":
+            e = discord.Embed(title="\U0001F4BB Game console commands", color=TEAL, description=(
+                "Type these in the console channel, or use `/%s cmd <command>` \U0001F512.\n\n" % N + "\n".join(
+                    "`%s`\n ↳ %s" % (c, d) for c, d in GAME_CONSOLE)))
+            e.set_footer(text="Player names with spaces go in \"quotes\" · bot v%s" % BOT_VERSION)
+            return e
+        if key == "auto":
+            def ch(cid):
+                return "<#%d>" % cid if cid else "*not set*"
+            c = bot.cfg
+            e = discord.Embed(title="\U0001F4E1 Channels & automatic messages", color=TEAL)
+            e.add_field(name="Channels", inline=False, value=(
+                "%s **console** · live server log; admins type game commands here\n"
+                "%s **chat** · talk with players in game\n"
+                "%s **shell** · a shell on the server (owner only)\n"
+                "%s **info** · live display: address, password, players, stats\n"
+                "%s **backups** · world backup reports and files" % (
+                    ch(c.console_channel), ch(c.chat_channel), ch(c.shell_channel), ch(c.info_channel),
+                    ch(c.backup_channel))))
+            e.add_field(name="What the bot does by itself", inline=False, value=(
+                "\U0001F7E2 Posts when the server is **ready to join** (also in the chat channel)\n"
+                "\U0001F534 Warns when the server is **stuck while starting**%s\n"
+                "\U0001F4BE World backup every **%sh** when someone played, and before updates and repairs\n"
+                "\U0001F4A1 Status line: a new server fact or stat every **%d min**%s\n"
+                "⬆ Bot updates %s\n"
+                "\U0001F4BD Warns when the disk is **%d%%** full" % (
+                    " and repairs it from backups" if c.auto_repair else "",
+                    ("%g" % c.backup_hours) if c.backup_hours > 0 else "(off)",
+                    c.status_minutes, "" if c.status_facts else " *(off)*",
+                    "install themselves" if c.update_url and c.auto_update_bot else
+                    "are announced" if c.update_url else "via `/%s bot-update`" % N,
+                    c.disk_warn_percent)))
+            e.set_footer(text="Change these with /%s setup · bot v%s" % (N, BOT_VERSION))
+            return e
+        for k, emoji, title, summary, paths in HELP_CATEGORIES:
+            if k != key:
+                continue
+            lines = []
+            for p in paths:
+                if p not in cmds:
+                    continue
+                usage, desc = cmds[p]
+                level = help_level(p)
+                icon = {"admin": " \U0001F512", "owner": " \U0001F451"}.get(level, "")
+                lock = "" if help_allowed(user, level) else " *(not for you)*"
+                lines.append("`%s`%s%s\n ↳ %s" % (usage, icon, lock, desc))
+            e = discord.Embed(title="%s %s" % (emoji, title), color=TEAL,
+                              description="*%s*\n\n%s" % (summary, "\n".join(lines)))
+            e.set_footer(text="<required>  [optional]  a|b = pick one   ·   \U0001F512 admins  \U0001F451 owner")
+            return e
+        return help_overview(user)
+
+    class HelpMenu(discord.ui.View):
+        def __init__(self, user):
+            super().__init__(timeout=900)
+            options = [discord.SelectOption(label="Overview", value="home", emoji="\U0001F3E0")]
+            options += [discord.SelectOption(label=t, value=k, emoji=em, description=s[:100])
+                        for k, em, t, s, _ in HELP_CATEGORIES]
+            options += [discord.SelectOption(label="Game console commands", value="console", emoji="\U0001F4BB",
+                                             description="Handy commands for /%s cmd" % N),
+                        discord.SelectOption(label="Channels & automatic", value="auto", emoji="\U0001F4E1",
+                                             description="What the bot posts and does by itself")]
+            self.select = discord.ui.Select(placeholder="\U0001F4DA Pick a category…", options=options)
+            self.select.callback = self.pick
+            self.add_item(self.select)
+
+        async def pick(self, inter: discord.Interaction):
+            key = self.select.values[0]
+            e = help_overview(inter.user) if key == "home" else help_category(inter.user, key)
+            await inter.response.edit_message(embed=e, view=self)
+
+    @group.command(name="help", description="All commands by category, with a menu to browse them")
+    @app_commands.describe(category="Jump straight to a category")
+    @app_commands.choices(category=[app_commands.Choice(name=t, value=k) for k, _, t, _, _ in HELP_CATEGORIES] + [
+        app_commands.Choice(name="Game console commands", value="console"),
+        app_commands.Choice(name="Channels & automatic", value="auto")])
+    async def help_cmd(inter: discord.Interaction, category: Optional[app_commands.Choice[str]] = None):
+        e = help_category(inter.user, category.value) if category else help_overview(inter.user)
+        await inter.response.send_message(embed=e, view=HelpMenu(inter.user), ephemeral=True)
+
+    bot.help_commands = help_commands
+    bot.help_categories = HELP_CATEGORIES
 
     # ---------------- info
     @group.command(name="status", description="Server status, in-game time and players online")
@@ -4305,6 +4493,7 @@ def register_commands(bot):
         e.add_field(name="Start from Discord", value="✅ set up" if c.start_cmd else "❌ not set up")
         e.add_field(name="Backups channel", value=ch(c.backup_channel))
         e.add_field(name="Info display", value=ch(c.info_channel))
+        e.add_field(name="Status facts", value="every %d min" % c.status_minutes if c.status_facts else "off")
         e.add_field(name="World backups", value="every %sh · %d kept" % (c.backup_hours, len(list_backups(c)))
                     if c.backup_hours > 0 else "off")
         e.add_field(name="Auto repair", value="on" if c.auto_repair else "off")
@@ -4372,6 +4561,30 @@ def register_commands(bot):
         await inter.response.send_message(embed=ok_embed("Info display set", "It's in %s and updates every minute.%s%s" % (
             channel.mention, warn, missing_perms(channel))))
         await bot.refresh_info()
+
+    @setup.command(name="status", description="The bot's status line: a new server fact or stat every so often")
+    @app_commands.describe(enabled="Show server facts and stats in the bot's status",
+                           minutes="Minutes between new facts (5-1440, default 60)")
+    async def setup_status(inter: discord.Interaction, enabled: Optional[bool] = None,
+                           minutes: Optional[app_commands.Range[int, 5, 1440]] = None):
+        if not await require(inter, bot.is_setup_admin, "Administrator permission"):
+            return
+        c = bot.cfg
+        if enabled is not None:
+            c.status_facts = enabled
+            c.save("STATUS_FACTS", "true" if enabled else "false")
+        if minutes is not None:
+            c.status_minutes = float(minutes)
+            c.save("STATUS_MINUTES", minutes)
+        bot._status_text = ""            # pick a new fact right away
+        await bot.refresh_status()
+        if not c.status_facts:
+            await inter.response.send_message(embed=ok_embed("Status facts turned off", "The bot's status is cleared."))
+            return
+        await inter.response.send_message(embed=ok_embed("Status facts on", (
+            "The bot's status shows a new server fact or stat every **%d minutes**, "
+            "and the server state when it's offline or starting.\nNow showing: *%s*") % (
+            c.status_minutes, bot._status_text or "the server state")))
 
 
 # --------------------------------------------------------------------------- shell command: 7dtd repair | scan | backup | diagnose
