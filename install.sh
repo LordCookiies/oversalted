@@ -1,0 +1,4678 @@
+#!/usr/bin/env bash
+# =============================================================================
+#  7 Days to Die  <->  Discord bridge  —  one-command installer (Linux / Proxmox)
+#
+#  Install / update / reconfigure:   sudo bash install.sh
+#  Uninstall:                        sudo bash install.sh --uninstall
+#  Update in place, no questions:    sudo bash install.sh --update   (the bot does this itself)
+#
+#  On a Proxmox host it installs into a container (LXC) for you: either the
+#  container your game server runs in, or a small new one. Use --here to
+#  install on the Proxmox host itself instead (not recommended).
+#
+#  Every question can be pre-answered with an environment variable, e.g.
+#    sudo DISCORD_TOKEN=... CONSOLE_CHANNEL_ID=... CHAT_CHANNEL_ID=... bash install.sh
+# =============================================================================
+set -euo pipefail
+
+APP_NAME="7dtd-discord"
+APP_DIR="/opt/${APP_NAME}"
+SERVICE="${APP_NAME}.service"
+UNIT_FILE="/etc/systemd/system/${SERVICE}"
+SUDOERS_FILE="/etc/sudoers.d/${APP_NAME}"
+# where the bot downloads its own updates from (filled in by build.sh)
+DEFAULT_UPDATE_URL="https://raw.githubusercontent.com/LordCookiies/oversalted/main"
+
+if [[ -t 1 ]]; then B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; C=$'\e[36m'; N=$'\e[0m'; else B='' G='' Y='' R='' C='' N=''; fi
+info() { printf '%s==>%s %s\n' "$C" "$N" "$*"; }
+ok()   { printf '%s ✔ %s %s\n' "$G" "$N" "$*"; }
+warn() { printf '%s !  %s%s\n' "$Y" "$*" "$N"; }
+die()  { printf '%s ✖  %s%s\n' "$R" "$*" "$N" >&2; exit 1; }
+
+# ----------------------------------------------------------------- root check
+if [[ $EUID -ne 0 ]]; then
+  if command -v sudo >/dev/null 2>&1 && [[ -f "$0" ]]; then exec sudo -E bash "$0" "$@"; fi
+  die "Please run as root, e.g.:  sudo bash install.sh"
+fi
+
+HAS_SYSTEMD=0; [[ -d /run/systemd/system ]] && HAS_SYSTEMD=1
+
+# ----------------------------------------------------------------- arguments
+MODE=auto; ANSWERS=""; UPDATE_ONLY=0
+while (($#)); do
+  case $1 in
+    --uninstall) MODE=uninstall ;;
+    --here) MODE=here ;;
+    --update) MODE=here; UPDATE_ONLY=1 ;;
+    --answers) ANSWERS=${2:-}; shift ;;
+    *) die "Unknown option: $1" ;;
+  esac
+  shift
+done
+
+# answers handed over from the Proxmox host (KEY=VALUE, taken literally, file is deleted after reading)
+if [[ -n $ANSWERS ]]; then
+  [[ -f $ANSWERS ]] || die "Answers file $ANSWERS not found"
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line =~ ^([A-Z_]+)=(.*)$ ]] || continue
+    case ${BASH_REMATCH[1]} in
+      DISCORD_TOKEN|CONSOLE_CHANNEL_ID|CHAT_CHANNEL_ID|ADMIN_ROLE_ID|SHARED_BOT|TELNET_HOST|TELNET_PORT|TELNET_PASSWORD|BOT_ID)
+        printf -v "${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}" ;;
+    esac
+  done <"$ANSWERS"
+  rm -f "$ANSWERS"
+fi
+
+# ----------------------------------------------------------------- uninstall
+if [[ $MODE == uninstall ]]; then
+  info "Uninstalling ${APP_NAME}"
+  if [[ $HAS_SYSTEMD == 1 ]]; then systemctl disable --now "$SERVICE" 2>/dev/null || true; fi
+  rm -f "$UNIT_FILE" "$SUDOERS_FILE" /usr/local/bin/7dtd
+  [[ $HAS_SYSTEMD == 1 ]] && systemctl daemon-reload || true
+  if [[ -d "$APP_DIR/world-backups" ]]; then
+    find "$APP_DIR" -mindepth 1 -maxdepth 1 ! -name world-backups -exec rm -rf {} +
+    ok "Removed. Your world backups were kept in $APP_DIR/world-backups"
+  else
+    rm -rf "$APP_DIR"
+    ok "Removed."
+  fi
+  echo "   (Your game server was not touched.)"
+  exit 0
+fi
+
+# ----------------------------------------------------------------- prompts
+HAVE_TTY=0; if (: </dev/tty) 2>/dev/null; then HAVE_TTY=1; fi
+[[ $UPDATE_ONLY == 1 ]] && HAVE_TTY=0
+
+# ask VAR "question" "default" [secret]   — skipped when VAR is already set (even to empty)
+ask() {
+  local __var=$1 __q=$2 __def=${3:-} __secret=${4:-} __reply=""
+  if [[ -n "${!__var+x}" ]]; then return 0; fi
+  if [[ $HAVE_TTY == 0 ]]; then printf -v "$__var" '%s' "$__def"; return 0; fi
+  if [[ -n $__secret ]]; then
+    read -r -s -p "   ${__q}: " __reply </dev/tty; echo >/dev/tty
+  else
+    read -r -p "   ${__q}${__def:+ [${__def}]}: " __reply </dev/tty
+  fi
+  printf -v "$__var" '%s' "${__reply:-$__def}"
+}
+
+# yesno "question" Y|N  -> returns 0 for yes
+yesno() {
+  local q=$1 def=${2:-Y} reply=""
+  if [[ $HAVE_TTY == 0 ]]; then [[ $def == Y ]]; return; fi
+  read -r -p "   ${q} [$([[ $def == Y ]] && echo Y/n || echo y/N)]: " reply </dev/tty
+  reply=${reply:-$def}
+  [[ $reply =~ ^[Yy] ]]
+}
+
+ask_id() { # ask_id VAR "question" optional?
+  local __var=$1 __q=$2 __opt=${3:-}
+  while :; do
+    ask "$__var" "$__q"
+    if [[ -z "${!__var}" && -n $__opt ]] || [[ "${!__var}" =~ ^[0-9]{15,22}$ ]]; then return 0; fi
+    warn "That doesn't look like a Discord ID (right-click → Copy ID, needs Developer Mode on)."
+    [[ $HAVE_TTY == 0 ]] && die "Invalid value for $__var"
+    unset "$__var"
+  done
+}
+
+# ----------------------------------------------------------------- dependencies
+install_deps() {
+  if command -v python3 >/dev/null 2>&1 && python3 -c 'import venv, ensurepip' 2>/dev/null; then return 0; fi
+  info "Installing Python 3 + venv"
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv python3-pip >/dev/null
+  elif command -v dnf >/dev/null 2>&1; then dnf install -y -q python3 python3-pip
+  elif command -v yum >/dev/null 2>&1; then yum install -y -q python3 python3-pip
+  elif command -v pacman >/dev/null 2>&1; then pacman -Sy --noconfirm --needed python python-pip
+  elif command -v zypper >/dev/null 2>&1; then zypper -n install python3 python3-pip
+  elif command -v apk >/dev/null 2>&1; then apk add --no-cache python3 py3-pip
+  else die "Could not install Python 3 automatically. Install python3 + python3-venv and re-run."
+  fi
+  python3 -c 'import venv, ensurepip' 2>/dev/null || die "python3 venv module is missing (install python3-venv)."
+}
+
+# ----------------------------------------------------------------- bot self-update helper
+# The bot downloads a new install.sh and runs this (in its own systemd unit, so restarting the bot
+# doesn't kill it). If the new version doesn't come up within 3 minutes, the old bot.py is put back.
+write_self_update_helper() {
+  cat >"$APP_DIR/self-update.sh" <<'__SELF_UPDATE__'
+#!/usr/bin/env bash
+# usage: self-update.sh NEW_INSTALLER VERSION   (started by the bot; log: updates/update.log)
+APP_DIR="$(cd "$(dirname "$0")" && pwd)"
+NEW=$1; VER=$2; SERVICE=7dtd-discord
+mkdir -p "$APP_DIR/updates"
+exec >>"$APP_DIR/updates/update.log" 2>&1
+echo "=== $(date '+%F %T') updating to v$VER"
+rollback() {
+  echo "!!! $1 — rolling back"
+  cp -f "$APP_DIR/bot.py.prev" "$APP_DIR/bot.py"
+  echo "$VER" >"$APP_DIR/updates/failed-version"
+  echo "rolled-back: $1" >"$APP_DIR/updates/result"
+  systemctl restart "$SERVICE"
+  exit 1
+}
+cp -f "$APP_DIR/bot.py" "$APP_DIR/bot.py.prev" || exit 1
+rm -f "$APP_DIR/.ready"
+bash "$NEW" --update </dev/null || rollback "the installer failed (see updates/update.log)"
+for _ in $(seq 1 90); do
+  [[ "$(cat "$APP_DIR/.ready" 2>/dev/null)" == "$VER" ]] && { echo "=== v$VER is running"; rm -f "$APP_DIR/updates/failed-version"; exit 0; }
+  sleep 2
+done
+rollback "v$VER did not come online within 3 minutes"
+__SELF_UPDATE__
+  chmod 700 "$APP_DIR/self-update.sh"
+}
+
+# ----------------------------------------------------------------- safe stop for the game service
+# Saves the world and shuts the game down cleanly when the service stops (also on container
+# shutdown/reboot). A hard kill while the game saves is what damages world (region) files.
+write_game_stop_helper() {
+  mkdir -p /usr/local/sbin
+  cat >/usr/local/sbin/7dtd-game-stop <<'__GAME_STOP__'
+#!/usr/bin/env bash
+# Clean stop for the 7 Days to Die server (systemd ExecStop): save the world, then shut down.
+# usage: 7dtd-game-stop SERVERCONFIG LOGFILE      (systemd provides MAINPID)
+CFG=$1; LOGF=$2
+prop() { grep -v '<!--' "$CFG" 2>/dev/null | sed -n "s/.*name=\"$1\"[[:space:]]*value=\"\([^\"]*\)\".*/\1/p" | head -n1; }
+PORT=$(prop TelnetPort); PASS=$(prop TelnetPassword); PORT=${PORT:-8081}
+alive() { [[ -n ${MAINPID:-} ]] && kill -0 "$MAINPID" 2>/dev/null; }
+ready=0
+if [[ -f $LOGF ]] && tr -d '\r' <"$LOGF" | grep -E ' StartGame( done)?[[:space:]]*$' | tail -n1 | grep -q 'done'; then ready=1; fi
+if [[ $ready == 0 ]]; then
+  # it never finished loading the world: stop it without letting it save a half-loaded world
+  alive && kill -9 "$MAINPID"
+  exit 0
+fi
+if exec 3<>"/dev/tcp/127.0.0.1/$PORT"; then
+  sleep 1
+  [[ -n $PASS ]] && { printf '%s\r\n' "$PASS" >&3; sleep 1; }
+  printf 'saveworld\r\n' >&3; sleep 5
+  printf 'shutdown\r\n' >&3; sleep 1
+  exec 3>&-
+  for _ in $(seq 1 150); do alive || exit 0; sleep 1; done
+fi
+exit 0   # systemd takes over from here (SIGTERM, later SIGKILL)
+__GAME_STOP__
+  chmod 755 /usr/local/sbin/7dtd-game-stop
+}
+
+harden_game_service() { # add the clean stop + crash restart to a game service this installer made earlier
+  local f="/etc/systemd/system/$GAME_UNIT"
+  [[ $HAS_SYSTEMD == 1 && -f $f ]] || return 0
+  grep -q '^Description=7 Days to Die dedicated server' "$f" || return 0
+  grep -q '7dtd-game-stop' "$f" && return 0
+  python3 - "$f" <<'__PY__'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+m = re.search(r'^ExecStart="([^"]+)/7DaysToDieServer\.x86_64".*?-logfile "([^"]+)".*?"-configfile=([^"]+)"', s, re.M)
+if m:
+    d, logf, cfg = m.groups()
+    cfg = cfg if cfg.startswith("/") else d + "/" + cfg
+    s = re.sub(r"^(ExecStart=.*)$", lambda x: x.group(1) + '\nExecStop=/usr/local/sbin/7dtd-game-stop "%s" "%s"' % (cfg, logf), s, count=1, flags=re.M)
+    s = re.sub(r"^Restart=no$", "Restart=on-failure\nRestartSec=30", s, flags=re.M)
+    s = re.sub(r"^TimeoutStopSec=\d+$", "TimeoutStopSec=180", s, flags=re.M)
+    s = s.replace("Wants=network-online.target\n", "Wants=network-online.target\nStartLimitIntervalSec=900\nStartLimitBurst=3\n", 1)
+    open(p, "w").write(s)
+__PY__
+  systemctl daemon-reload
+  ok "Game service now saves the world before it stops, and restarts after a crash"
+}
+
+write_cli() {
+  cat >/usr/local/bin/7dtd <<EOF
+#!/bin/sh
+# 7dtd repair | scan | backup | diagnose   (see: 7dtd help)
+[ "\$(id -u)" = 0 ] || exec sudo "\$0" "\$@"
+exec "$APP_DIR/venv/bin/python" "$APP_DIR/bot.py" --cli "\$@" "$APP_DIR/config.env"
+EOF
+  chmod 755 /usr/local/bin/7dtd
+}
+
+# ----------------------------------------------------------------- 7DTD config detection
+xml_get() { # xml_get FILE PROPERTY
+  grep -v '^[[:space:]]*<!--' "$1" 2>/dev/null \
+    | sed -n "s/.*name=\"$2\"[[:space:]]*value=\"\([^\"]*\)\".*/\1/p" | head -n1 \
+    | sed -e 's/&lt;/</g' -e 's/&gt;/>/g' -e 's/&quot;/"/g' -e "s/&apos;/'/g" -e 's/&amp;/\&/g'
+}
+
+find_server_configs() {
+  # 1) config files of running dedicated servers (most reliable)
+  local pid args cwd cfg
+  for pid in $(pgrep -f '[7]DaysToDieServer' 2>/dev/null || true); do
+    args=$(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null || true)
+    cfg=$(printf '%s\n' "$args" | sed -n 's/^-configfile=//p' | head -n1)
+    [[ -z $cfg ]] && continue
+    cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null || true)
+    [[ $cfg != /* ]] && cfg="$cwd/$cfg"
+    [[ -f $cfg ]] && printf '%s\n' "$cfg"
+  done
+  # 2) any server config on disk
+  local roots=() r
+  for r in /home /root /opt /srv /var/lib /usr/local /games /data /mnt; do [[ -d $r ]] && roots+=("$r"); done
+  ((${#roots[@]})) || return 0
+  find "${roots[@]}" -maxdepth 7 \( -name node_modules -o -name .cache -o -name proc \) -prune -o \
+       -type f -name '*.xml' -size -400k -print 2>/dev/null \
+    | grep -v "^${APP_DIR}/" \
+    | xargs -r -d '\n' grep -l 'name="TelnetPort"' 2>/dev/null || true
+}
+
+pick_server_config() {
+  local list=() i
+  mapfile -t list < <(find_server_configs | awk '!seen[$0]++')
+  if ((${#list[@]} == 0)); then return 0; fi
+  # LinuxGSM keeps the real config in sdtdserver*.xml next to a default serverconfig.xml
+  local preferred=0
+  for i in "${!list[@]}"; do [[ ${list[$i]} == */sdtdserver*.xml ]] && { preferred=$i; break; }; done
+  if ((${#list[@]} == 1)); then SERVER_CONFIG=${list[0]}; return 0; fi
+  echo "   Found these server config files:"
+  for i in "${!list[@]}"; do printf '     %d) %s\n' "$((i + 1))" "${list[$i]}"; done
+  unset PICK_CHOICE
+  ask PICK_CHOICE "Which one does your server use?" "$((preferred + 1))"
+  [[ $PICK_CHOICE =~ ^[0-9]+$ ]] && ((PICK_CHOICE >= 1 && PICK_CHOICE <= ${#list[@]})) || PICK_CHOICE=$((preferred + 1))
+  SERVER_CONFIG=${list[$((PICK_CHOICE - 1))]}
+}
+
+detect_control_commands() { # sets DET_START/DET_STOP/DET_RESTART
+  DET_START=""; DET_STOP=""; DET_RESTART=""; DET_DESC=""
+  local home f unit pre=""
+  home=$(getent passwd "${GAME_USER:-root}" | cut -d: -f6 || true)
+  for f in "$home"/sdtdserver* "$(dirname "${SERVER_CONFIG:-/nonexistent}")"/../sdtdserver*; do
+    if [[ -f $f && -x $f ]] && grep -q 'LinuxGSM' "$f" 2>/dev/null; then
+      f=$(readlink -f "$f")
+      # LinuxGSM refuses to run as root
+      [[ ${GAME_USER:-root} != root ]] && pre="runuser -u $GAME_USER -- "
+      DET_START="$pre$f start"; DET_STOP="$pre$f stop"; DET_RESTART="$pre$f restart"; DET_DESC="LinuxGSM ($f)"
+      return 0
+    fi
+  done
+  if [[ $HAS_SYSTEMD == 1 ]]; then
+    for f in /etc/systemd/system/*.service; do
+      [[ -f $f && $f != "$UNIT_FILE" ]] || continue
+      if grep -qiE '7DaysToDieServer|startserver\.sh|sdtdserver' "$f"; then
+        unit=$(basename "$f")
+        DET_DESC="systemd service $unit"
+        DET_START="systemctl start $unit"; DET_STOP="systemctl stop $unit"; DET_RESTART="systemctl restart $unit"
+        return 0
+      fi
+    done
+  fi
+}
+
+set_conf() { # set_conf KEY VALUE  — replace or add a line in config.env (value taken literally)
+  local f="$APP_DIR/config.env"
+  if grep -q "^$1=" "$f"; then
+    K="$1" V="$2" awk 'BEGIN{k=ENVIRON["K"]; v=ENVIRON["V"]} index($0, k "=")==1 {print k "=" v; next} {print}' "$f" >"$f.tmp"
+    cat "$f.tmp" >"$f"; rm -f "$f.tmp"
+  else
+    printf '%s=%s\n' "$1" "$2" >>"$f"
+  fi
+}
+
+GAME_UNIT="7dtd-server.service"
+setup_game_service() { # offers to create a systemd service for the game server; sets START_CMD
+  [[ $HAS_SYSTEMD == 1 ]] || return 0
+  if [[ -f /etc/systemd/system/$GAME_UNIT ]]; then
+    START_CMD="systemctl start $GAME_UNIT"; ok "Using existing $GAME_UNIT"; return 0
+  fi
+  local pid dir="" user="" cfg=""
+  pid=$(pgrep -f '[7]DaysToDieServer.x86_64' 2>/dev/null | head -n1 || true)
+  if [[ -n $pid ]]; then
+    dir=$(readlink "/proc/$pid/cwd" 2>/dev/null || true)
+    user=$(ps -o user= -p "$pid" | tr -d ' ')
+    cfg=$(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | sed -n 's/^-configfile=//p' | head -n1)
+  fi
+  if [[ ! -x "$dir/7DaysToDieServer.x86_64" && -n ${SERVER_CONFIG:-} ]]; then
+    dir=$(dirname "$SERVER_CONFIG"); user=$(stat -c %U "$SERVER_CONFIG"); cfg=$(basename "$SERVER_CONFIG")
+  fi
+  [[ -n $dir && -x "$dir/7DaysToDieServer.x86_64" ]] || return 0
+  cfg=${cfg:-serverconfig.xml}; user=${user:-root}
+  echo "   Your game server isn't set up as a service, so Discord can't start it yet."
+  echo "   I can create one ('${GAME_UNIT%.service}') for: $dir  (runs as '$user', config $cfg)"
+  yesno "Create it so /7dtd server start and restart work?" Y || return 0
+  cat >"/etc/systemd/system/$GAME_UNIT" <<EOF
+[Unit]
+Description=7 Days to Die dedicated server
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=900
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=$user
+WorkingDirectory=$dir
+Environment="LD_LIBRARY_PATH=$dir"
+ExecStart="$dir/7DaysToDieServer.x86_64" -logfile "$dir/output_log.txt" -quit -batchmode -nographics -dedicated "-configfile=$cfg"
+ExecStop=/usr/local/sbin/7dtd-game-stop "$dir/$cfg" "$dir/output_log.txt"
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=180
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  ok "Created $GAME_UNIT"
+  if yesno "Also start the game server automatically when this container/machine boots?" Y; then
+    systemctl enable "$GAME_UNIT" >/dev/null 2>&1 && ok "Game server will start on boot"
+  fi
+  if [[ -n $pid ]]; then
+    echo "   Your server is running right now (started the old way). That's fine: the next"
+    echo "   /7dtd server restart (or stop + start) switches it over to the new service."
+    echo "   If you start it some other way too (screen, crontab, a script), stop doing that."
+  fi
+  START_CMD="systemctl start $GAME_UNIT"; STOP_CMD=""; RESTART_CMD=""
+}
+
+configure_start_stop() { # fills START_CMD / STOP_CMD / RESTART_CMD
+  echo
+  info "Starting/stopping the server from Discord (/7dtd server start|stop|restart)"
+  detect_control_commands
+  if [[ -z ${START_CMD:-} && -n $DET_START ]]; then
+    ok "Detected $DET_DESC"
+    if yesno "Use it for /7dtd server start|stop|restart?" Y; then
+      START_CMD=$DET_START; STOP_CMD=$DET_STOP; RESTART_CMD=$DET_RESTART
+    fi
+  fi
+  [[ -z ${START_CMD:-} ]] && setup_game_service
+  if [[ -z ${START_CMD:-} ]]; then
+    echo "   Optional: shell commands that start/stop your server (leave empty to skip;"
+    echo "   without a stop command the bot sends the in-game 'shutdown' command)."
+    unset START_CMD STOP_CMD RESTART_CMD
+    ask START_CMD "Start command" ""
+    ask STOP_CMD "Stop command" ""
+    ask RESTART_CMD "Restart command" ""
+  fi
+  STOP_CMD=${STOP_CMD:-}; RESTART_CMD=${RESTART_CMD:-}
+  [[ -n $START_CMD ]] && ok "/7dtd server start will run: $START_CMD"
+  return 0
+}
+
+find_steamcmd() { # prints the path of an existing steamcmd, if any
+  local home=$1 f
+  for f in "$(command -v steamcmd 2>/dev/null || true)" /usr/games/steamcmd "$home/steamcmd/steamcmd.sh" \
+           "$home/Steam/steamcmd.sh" "$home/.steam/steamcmd/steamcmd.sh" "$home/.local/share/Steam/steamcmd/steamcmd.sh" \
+           /opt/steamcmd/steamcmd.sh /root/steamcmd/steamcmd.sh; do
+    [[ -n $f && -x $f ]] && { printf '%s\n' "$f"; return 0; }
+  done
+  find /home /opt /srv -maxdepth 5 -name steamcmd.sh -type f 2>/dev/null | head -n1
+}
+
+install_steamcmd() { # install_steamcmd USER HOME -> prints path
+  local user=$1 home=$2 dir="$2/steamcmd"
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq lib32gcc-s1 >/dev/null 2>&1 \
+      || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq lib32gcc1 >/dev/null 2>&1 || true
+  fi
+  mkdir -p "$dir"
+  python3 -I - "$dir" 2>/dev/null <<'PY' || { rmdir "$dir" 2>/dev/null; return 1; }
+import io, sys, tarfile, urllib.request
+data = urllib.request.urlopen("https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz", timeout=60).read()
+tarfile.open(fileobj=io.BytesIO(data)).extractall(sys.argv[1])
+PY
+  chown -R "$user": "$dir"
+  printf '%s\n' "$dir/steamcmd.sh"
+}
+
+configure_updates() { # sets UPD_* for /7dtd update
+  UPD_DONE=0; UPD_DIR=""; UPD_USER=""; UPD_STEAMCMD=""; UPD_CMD=""; UPD_CFG=""
+  echo
+  info "Updating the game from Discord (/7dtd update)"
+  # LinuxGSM updates itself
+  if [[ ${START_CMD:-} == *sdtdserver*" start" ]]; then
+    UPD_CMD="${START_CMD% start} update"; UPD_DONE=1
+    ok "LinuxGSM: /7dtd update will run: $UPD_CMD"
+    return 0
+  fi
+  local pid cwd cfg home
+  pid=$(pgrep -f '[7]DaysToDieServer.x86_64' 2>/dev/null | head -n1 || true)
+  if [[ -n $pid ]]; then
+    cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null || true)
+    cfg=$(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | sed -n 's/^-configfile=//p' | head -n1)
+    [[ -x "$cwd/7DaysToDieServer.x86_64" ]] && UPD_DIR=$cwd
+    [[ -n $cfg && $cfg != /* ]] && cfg="$cwd/$cfg"
+    [[ -n $cfg && -f $cfg ]] && UPD_CFG=$cfg
+  fi
+  if [[ -z $UPD_DIR ]]; then
+    [[ -z ${SERVER_CONFIG:-} ]] && pick_server_config
+    if [[ -n ${SERVER_CONFIG:-} && -x "$(dirname "$SERVER_CONFIG")/7DaysToDieServer.x86_64" ]]; then
+      UPD_DIR=$(dirname "$SERVER_CONFIG")
+    fi
+  fi
+  if [[ -z $UPD_DIR ]]; then
+    warn "Couldn't find the game server's files on this machine, so /7dtd update can't be set up here."
+    return 0
+  fi
+  [[ -z $UPD_CFG && -n ${SERVER_CONFIG:-} && -f ${SERVER_CONFIG:-} ]] && UPD_CFG=$SERVER_CONFIG
+  [[ -z $UPD_CFG && -f "$UPD_DIR/serverconfig.xml" ]] && UPD_CFG="$UPD_DIR/serverconfig.xml"
+  UPD_USER=$(stat -c %U "$UPD_DIR")
+  home=$(getent passwd "$UPD_USER" | cut -d: -f6 || true); home=${home:-/root}
+  ok "Game files: $UPD_DIR (owner '$UPD_USER')"
+
+  UPD_STEAMCMD=$(find_steamcmd "$home")
+  if [[ -n $UPD_STEAMCMD ]]; then
+    ok "Found SteamCMD: $UPD_STEAMCMD"
+  else
+    echo "   SteamCMD (Valve's official tool for updating game servers) isn't installed."
+    if yesno "Install it now in $home/steamcmd?" Y; then
+      info "Downloading SteamCMD…"
+      if UPD_STEAMCMD=$(install_steamcmd "$UPD_USER" "$home"); then
+        info "First start of SteamCMD (it updates itself, about a minute)…"
+        runuser -u "$UPD_USER" -- env HOME="$home" "$UPD_STEAMCMD" +quit >/dev/null 2>&1 || true
+        ok "SteamCMD installed"
+      else
+        warn "Couldn't download SteamCMD (no internet?). Re-run the installer later to try again."
+        UPD_STEAMCMD=""
+        return 0
+      fi
+    else
+      return 0
+    fi
+  fi
+  local free
+  free=$(df -Pk "$UPD_DIR" | awk 'NR==2{print int($4/1024/1024)}')
+  if [[ -n $free && $free -lt 10 ]]; then
+    warn "Only ${free} GB free on the game's disk. Updates can need several GB; consider growing the container's disk."
+  fi
+  if [[ ! -f "$UPD_DIR/steamapps/appmanifest_294420.acf" ]]; then
+    warn "No Steam install record found in the game folder: the first /7dtd update checks every file (slower)."
+  fi
+  UPD_DONE=1
+  ok "/7dtd update is ready (checks for new versions every 6 hours and tells you in the console channel)"
+}
+
+apply_update_conf() {
+  [[ ${UPD_DONE:-0} == 1 ]] || return 0
+  set_conf UPDATE_CMD "$UPD_CMD"
+  set_conf STEAMCMD "$UPD_STEAMCMD"
+  set_conf SERVER_DIR "$UPD_DIR"
+  set_conf GAME_USER "${UPD_USER:-root}"
+  set_conf SERVER_CONFIG_FILE "$UPD_CFG"
+  grep -q '^STEAM_BRANCH=' "$APP_DIR/config.env" || set_conf STEAM_BRANCH ""
+  grep -q '^UPDATE_CHECK_HOURS=' "$APP_DIR/config.env" || set_conf UPDATE_CHECK_HOURS 6
+}
+
+check_token() { # prints bot "name id" on success; exit 2 = invalid token; 3 = network problem
+  TOKEN="$1" python3 - <<'PY'
+import json, os, sys, urllib.request, urllib.error
+req = urllib.request.Request("https://discord.com/api/v10/users/@me",
+      headers={"Authorization": "Bot " + os.environ["TOKEN"], "User-Agent": "DiscordBot (7dtd-discord, 1.0)"})
+try:
+    d = json.load(urllib.request.urlopen(req, timeout=15))
+    print(d.get("username", "?"), d.get("id", ""))
+except urllib.error.HTTPError as e:
+    sys.exit(2 if e.code == 401 else 3)
+except Exception:
+    sys.exit(3)
+PY
+}
+
+
+collect_discord() { # asks for token, channels, role, shared-bot; sets BOT_ID
+  echo
+  info "Discord setup"
+  [[ -n ${DISCORD_TOKEN:-} ]] || cat <<EOF
+   You can use the bot you already have (same token), or make a new one:
+     https://discord.com/developers/applications → your app → Bot → "Reset Token"
+   On that Bot page, ${B}MESSAGE CONTENT INTENT${N} must be ON.
+   Channel/role IDs: Discord Settings → Advanced → Developer Mode ON, then right-click → Copy ID
+EOF
+  while :; do
+    ask DISCORD_TOKEN "Bot token (input is hidden, just paste and press Enter)" "" secret
+    if [[ -z $DISCORD_TOKEN ]]; then [[ $HAVE_TTY == 0 ]] && die "DISCORD_TOKEN is required"; unset DISCORD_TOKEN; continue; fi
+    set +e; BOT_INFO=$(check_token "$DISCORD_TOKEN"); rc=$?; set -e
+    if [[ $rc == 0 ]]; then ok "Token works: bot '${BOT_INFO% *}'"; BOT_ID=${BOT_INFO##* }; break; fi
+    if [[ $rc == 3 ]]; then warn "Couldn't reach Discord to check the token; continuing anyway."; BOT_ID=${BOT_ID:-}; break; fi
+    warn "Discord says that token is invalid."
+    [[ $HAVE_TTY == 0 ]] && die "Invalid DISCORD_TOKEN"
+    unset DISCORD_TOKEN
+  done
+  if [[ -z ${SHARED_BOT+x} ]]; then
+    if yesno "Is this the token of a bot you ALREADY run somewhere else (your existing bot)?" N; then SHARED_BOT=true; else SHARED_BOT=false; fi
+  fi
+  [[ $SHARED_BOT == true ]] && ok "Shared bot: your other bot keeps working and keeps its own commands and status"
+
+  echo "   Channels can also be picked later in Discord with: /7dtd setup console / chat / shell"
+  ask_id CONSOLE_CHANNEL_ID "Channel ID for the server CONSOLE (admins only, Enter = later)" optional
+  while :; do
+    ask_id CHAT_CHANNEL_ID "Channel ID for in-game CHAT relay (Enter = later)" optional
+    [[ -z $CHAT_CHANNEL_ID || $CHAT_CHANNEL_ID != "$CONSOLE_CHANNEL_ID" ]] && break
+    warn "Use two different channels for console and chat."; [[ $HAVE_TTY == 0 ]] && die "Same channel used twice"
+    unset CHAT_CHANNEL_ID
+  done
+  ask_id ADMIN_ROLE_ID "Role ID allowed to run commands (empty = anyone with Manage Server)" optional
+}
+
+# ----------------------------------------------------------------- Proxmox host mode
+is_proxmox_host() { command -v pveversion >/dev/null 2>&1 && command -v pct >/dev/null 2>&1; }
+
+ct_name() { pct config "$1" 2>/dev/null | sed -n 's/^hostname: //p'; }
+
+ct_run_installer() { # ct_run_installer CTID [--update]  — copy this script (+ answers) into the container and run it
+  local ctid=$1 mode=${2:---here} ans
+  ans=$(mktemp); chmod 600 "$ans"
+  {
+    for k in DISCORD_TOKEN CONSOLE_CHANNEL_ID CHAT_CHANNEL_ID ADMIN_ROLE_ID SHARED_BOT TELNET_HOST TELNET_PORT TELNET_PASSWORD BOT_ID; do
+      if [[ -n ${!k+x} ]]; then printf '%s=%s\n' "$k" "${!k}"; fi
+    done
+  } >"$ans"
+  pct push "$ctid" "$SELF" /root/7dtd-discord-install.sh --perms 700
+  pct push "$ctid" "$ans" /root/.7dtd-answers --perms 600
+  rm -f "$ans"
+  info "Running the installer inside container $ctid…"
+  echo
+  pct exec "$ctid" -- bash /root/7dtd-discord-install.sh "$mode" --answers /root/.7dtd-answers
+}
+
+create_container() { # sets NEW_CTID
+  local tstore rstore tmpl
+  NEW_CTID=$(pvesh get /cluster/nextid)
+  tstore=$(pvesm status -content vztmpl 2>/dev/null | awk 'NR>1 && $3=="active"{print $1; exit}')
+  rstore=$(pvesm status -content rootdir 2>/dev/null | awk 'NR>1 && $3=="active"{print $1; exit}')
+  [[ -n $tstore && -n $rstore ]] || die "Could not find Proxmox storage for container templates/disks."
+  ask CT_STORAGE "Storage for the new container's disk" "$rstore"
+  ask CT_BRIDGE "Network bridge" "vmbr0"
+  info "Getting the Debian container template (only downloaded once)…"
+  pveam update >/dev/null 2>&1 || true
+  tmpl=$(pveam available --section system 2>/dev/null | awk '{print $2}' | grep -E '^debian-[0-9]+-standard' | sort -V | tail -n1)
+  [[ -n $tmpl ]] || die "Could not find a Debian template (is the Proxmox host online?)."
+  pveam list "$tstore" | grep -q "$tmpl" || pveam download "$tstore" "$tmpl" >/dev/null
+  info "Creating container $NEW_CTID (7dtd-discord: 1 CPU, 512 MB RAM, 4 GB disk)…"
+  pct create "$NEW_CTID" "$tstore:vztmpl/$tmpl" --hostname 7dtd-discord --cores 1 --memory 512 --swap 256 \
+    --rootfs "$CT_STORAGE:4" --net0 "name=eth0,bridge=$CT_BRIDGE,ip=dhcp" --unprivileged 1 --features nesting=1 \
+    --onboot 1 --description "7 Days to Die <-> Discord bridge" >/dev/null
+  pct start "$NEW_CTID"
+  info "Waiting for the container's network…"
+  local i
+  for i in $(seq 1 60); do
+    pct exec "$NEW_CTID" -- getent hosts deb.debian.org >/dev/null 2>&1 && { ok "Container $NEW_CTID is up"; return 0; }
+    sleep 2
+  done
+  die "Container $NEW_CTID has no internet access (check bridge '$CT_BRIDGE' / DHCP), then re-run."
+}
+
+proxmox_main() {
+  [[ -f "$0" ]] || die "Save the installer as a file first (e.g. install.sh), then run: bash install.sh"
+  SELF=$(readlink -f "$0")
+  echo
+  echo "${B}  7 Days to Die  ⇄  Discord bridge — Proxmox installer${N}"
+  echo
+  ok "Proxmox host detected: the bridge will be installed in a container, not on the host itself."
+  info "Looking through your running containers…"
+  local id existing="" game="" game_cfg="" vms
+  for id in $(pct list 2>/dev/null | awk 'NR>1 && $2=="running"{print $1}'); do
+    if [[ -z $existing ]] && pct exec "$id" -- test -f "$APP_DIR/config.env" 2>/dev/null; then existing=$id; fi
+    # "[7]" so the search does not find its own command line
+    if [[ -z $game ]] && pct exec "$id" -- sh -c 'pgrep -f "[7]DaysToDieServer" >/dev/null 2>&1' 2>/dev/null; then
+      game=$id
+    elif [[ -z $game_cfg ]] && pct exec "$id" -- sh -c 'grep -rlsq --include="*.xml" "name=\"TelnetPort\"" /home /root /opt /srv 2>/dev/null' 2>/dev/null; then
+      game_cfg=$id
+    fi
+  done
+  [[ -z $game ]] && game=$game_cfg
+
+  if [[ -n $existing ]]; then
+    ok "The bridge is already installed in container $existing ($(ct_name "$existing"))."
+    if yesno "Update it there and keep your settings?" Y; then
+      SELF=$SELF ct_run_installer "$existing" --update; return
+    fi
+    if yesno "Reinstall it there and answer all questions again?" N; then
+      SELF=$SELF ct_run_installer "$existing"; return
+    fi
+  fi
+
+  local target=""
+  if [[ -n $game ]]; then
+    ok "Found your 7 Days to Die server in container $game ($(ct_name "$game"))."
+    echo "   Installing the bridge INSIDE that container is easiest: telnet settings are read"
+    echo "   automatically and /7dtd server start|stop|restart will work."
+    if yesno "Install it inside container $game?" Y; then target=$game; fi
+  else
+    warn "Could not find a 7 Days to Die server in a running container automatically."
+    vms=$(qm list 2>/dev/null | awk 'NR>1 && $3=="running"{print "     VM " $1 " (" $2 ")"}')
+    if [[ -n $vms ]]; then
+      echo "   If your game server runs in one of these VMs, it's best to copy install.sh into"
+      echo "   that VM and run it there instead (Ctrl+C to stop now):"
+      echo "$vms"
+    fi
+  fi
+  if [[ -z $target ]]; then
+    echo "   Your containers:"
+    pct list 2>/dev/null | awk 'NR>1 && $2=="running"{print "     " $1 "  " $NF}'
+    while :; do
+      ask GAME_CT "Number of the container your game server runs in (empty = make a new small container)" ""
+      [[ -z $GAME_CT ]] && break
+      if pct status "$GAME_CT" 2>/dev/null | grep -q running; then target=$GAME_CT; game=$GAME_CT; break; fi
+      warn "Container '$GAME_CT' doesn't exist or isn't running."
+      [[ $HAVE_TTY == 0 ]] && die "Invalid GAME_CT"
+      unset GAME_CT
+    done
+  fi
+
+  collect_discord
+
+  if [[ -z $target ]]; then
+    echo
+    info "Game server connection (over the network)"
+    local guess="" 
+    [[ -n $game ]] && guess=$(pct exec "$game" -- hostname -I 2>/dev/null | awk '{print $1}')
+    ask TELNET_HOST "IP address of the game server" "$guess"
+    ask TELNET_PORT "Telnet port (TelnetPort in serverconfig.xml)" "8081"
+    ask TELNET_PASSWORD "Telnet password (TelnetPassword in serverconfig.xml)" "" secret
+    if [[ -z $TELNET_PASSWORD ]]; then
+      warn "7 Days to Die only allows telnet from other machines when TelnetPassword is set."
+      warn "Set TelnetPassword in serverconfig.xml, restart the game server, and edit"
+      warn "TELNET_PASSWORD in $APP_DIR/config.env in the new container afterwards."
+    fi
+    create_container
+    target=$NEW_CTID
+  fi
+
+  ct_run_installer "$target"
+  echo
+  ok "All done. The bridge lives in container $target ($(ct_name "$target"))."
+  echo "   Logs:      pct exec $target -- journalctl -u ${APP_NAME} -f"
+  echo "   Update:    run this installer on the Proxmox host again"
+  echo "   Uninstall: pct exec $target -- bash $APP_DIR/install.sh --uninstall"
+}
+
+if [[ $MODE == auto ]] && is_proxmox_host; then
+  proxmox_main
+  exit 0
+fi
+
+# =============================================================================
+echo
+echo "${B}  7 Days to Die  ⇄  Discord bridge installer${N}"
+echo
+
+install_deps
+PYV=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || die "Python $PYV is too old (need 3.8+)."
+ok "Python $PYV"
+
+KEEP_CONFIG=0
+if [[ $UPDATE_ONLY == 1 ]]; then
+  [[ -f "$APP_DIR/config.env" ]] || die "--update needs an existing installation in $APP_DIR"
+  KEEP_CONFIG=1
+elif [[ -f "$APP_DIR/config.env" ]]; then
+  info "An existing installation was found."
+  if yesno "Keep your current settings and just update/restart the bot?" Y; then KEEP_CONFIG=1; fi
+fi
+
+if [[ $KEEP_CONFIG == 0 ]]; then
+  # ---------------------------------------------------------- game server
+  info "Looking for your 7 Days to Die server config…"
+  SERVER_CONFIG=${SERVER_CONFIG:-}
+  [[ -z $SERVER_CONFIG ]] && pick_server_config
+  if [[ -n $SERVER_CONFIG && -f $SERVER_CONFIG ]]; then
+    ok "Using $SERVER_CONFIG"
+    X_ENABLED=$(xml_get "$SERVER_CONFIG" TelnetEnabled)
+    X_PORT=$(xml_get "$SERVER_CONFIG" TelnetPort)
+    X_PASS=$(xml_get "$SERVER_CONFIG" TelnetPassword)
+    if [[ ${X_ENABLED,,} == false ]]; then
+      warn "Telnet is disabled in this config, but the bot needs it."
+      if yesno "Enable it now? (a backup is kept; the game server needs a restart afterwards)" Y; then
+        cp -p "$SERVER_CONFIG" "$SERVER_CONFIG.bak-$(date +%Y%m%d%H%M%S)"
+        sed -i 's/\(name="TelnetEnabled"[[:space:]]*value="\)[^"]*"/\1true"/' "$SERVER_CONFIG"
+        ok "Telnet enabled. Restart your game server for this to take effect."
+      fi
+    fi
+    GAME_USER=$(stat -c %U "$SERVER_CONFIG")
+  else
+    warn "No server config found on this machine. (Fine if the server runs elsewhere, e.g. a rented host.)"
+    X_PORT=""; X_PASS=""
+    GAME_USER=root
+  fi
+
+  ask TELNET_HOST "Game server address" "127.0.0.1"
+  ask TELNET_PORT "Telnet port" "${X_PORT:-8081}"
+  if [[ -z ${TELNET_PASSWORD+x} ]]; then
+    if [[ -n ${X_PASS:-} ]]; then
+      TELNET_PASSWORD=$X_PASS; ok "Telnet password read from server config"
+    else
+      ask TELNET_PASSWORD "Telnet password (leave empty if none)" "" secret
+    fi
+  fi
+  if [[ $TELNET_HOST != 127.0.0.1 && $TELNET_HOST != localhost && -z $TELNET_PASSWORD ]]; then
+    warn "Remote servers only accept telnet with a password set (TelnetPassword in serverconfig.xml)."
+  fi
+
+  collect_discord
+
+  configure_start_stop
+  configure_updates
+fi
+
+# ----------------------------------------------------------------- write files
+info "Installing to $APP_DIR"
+mkdir -p "$APP_DIR"
+
+# keep a copy of this installer for later updates / uninstall
+if [[ -f "$0" && "$(readlink -f "$0")" != "$APP_DIR/install.sh" ]]; then cp "$0" "$APP_DIR/install.sh"; chmod 700 "$APP_DIR/install.sh"; fi
+
+cat >"$APP_DIR/bot.py" <<'__7DTD_BOT_PY__'
+#!/usr/bin/env python3
+"""
+7 Days to Die <-> Discord bridge
+================================
+* Streams the live server console (via the built-in telnet port) into a Discord channel.
+* Anything an admin types in that console channel is run as a server console command.
+* Two-way chat relay: in-game global chat / join / leave / death messages <-> a Discord channel.
+* Optional private "shell" channel: a real shell on the machine/container, for the owner only.
+* Slash commands under /7dtd: status, players, cmd, server, kick, ban, unban, announce,
+  slap, spawn, horde, airdrop, time, update, bot-update, repair, diagnose, backup, info,
+  help, and /7dtd setup ... to pick channels from Discord.
+* Watches the game log: says when the server is ready, warns when it gets stuck while starting.
+* World backups (also posted in Discord when they fit) and an all-in-one repair for damaged world files.
+* Live info display (address, password, players, stats) and optional Claude diagnosis.
+* Everything the bot posts is a (colour-coded) embed.
+* Can share its bot token with another bot program: commands are added without
+  touching that bot's own commands, and are re-added if the other bot removes them.
+
+Configuration is read from a KEY=VALUE file (default: config.env next to this script).
+Settings changed with /7dtd setup are written back to that file.
+"""
+import asyncio
+import collections
+import getpass
+import logging
+import os
+import pwd
+import random
+import re
+import shutil
+import signal
+import sys
+import time
+from typing import Optional
+
+import discord
+from discord import app_commands
+
+log = logging.getLogger("7dtd-discord")
+
+BOT_VERSION = "2.1.0"
+
+# --------------------------------------------------------------------------- config
+
+
+class Config:
+    def __init__(self, path):
+        self.path = path
+        raw = {}
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.rstrip("\r\n")
+                    if not line.strip() or line.lstrip().startswith("#") or "=" not in line:
+                        continue
+                    key, value = line.split("=", 1)
+                    raw[key.strip()] = value
+        except FileNotFoundError:
+            log.warning("Config file %s not found, using environment only", path)
+
+        def get(key, default=""):
+            return os.environ.get(key, raw.get(key, default)).strip()
+
+        def get_int(key, default=0):
+            value = get(key, str(default))
+            try:
+                return int(value) if value else default
+            except ValueError:
+                raise SystemExit("Config error: %s must be a number, got %r" % (key, value))
+
+        self.token = get("DISCORD_TOKEN")
+        self.console_channel = get_int("CONSOLE_CHANNEL_ID")
+        self.chat_channel = get_int("CHAT_CHANNEL_ID")
+        self.shell_channel = get_int("SHELL_CHANNEL_ID")
+        self.admin_role = get_int("ADMIN_ROLE_ID")
+        self.shell_users = {int(x) for x in re.findall(r"\d+", get("SHELL_USER_IDS"))}
+        self.telnet_host = get("TELNET_HOST", "127.0.0.1")
+        self.telnet_port = get_int("TELNET_PORT", 8081)
+        self.telnet_password = get("TELNET_PASSWORD")
+        self.start_cmd = get("START_CMD")
+        self.stop_cmd = get("STOP_CMD")
+        self.restart_cmd = get("RESTART_CMD")
+        self.console_exclude = get("CONSOLE_EXCLUDE")
+        # colour-coded console (Discord "ansi" code blocks)
+        self.console_colors = get("CONSOLE_COLORS", "true").lower() not in ("0", "false", "no")
+        self.chat_format = get("CHAT_FORMAT", "[5865F2][Discord][-] {name}: {message}")
+        self.relay_all_chat = get("RELAY_ALL_CHAT", "false").lower() in ("1", "true", "yes")
+        # SHARED_BOT=true: the token is also used by another bot program -> don't touch the bot's status text
+        self.shared_bot = get("SHARED_BOT", "false").lower() in ("1", "true", "yes")
+        self.command_name = get("COMMAND_NAME", "7dtd").lower()
+        # game updates (/7dtd update)
+        self.server_dir = get("SERVER_DIR")              # folder with 7DaysToDieServer.x86_64
+        self.game_user = get("GAME_USER", "root")        # Linux user that owns the game files
+        self.steamcmd = get("STEAMCMD")                  # path to steamcmd(.sh)
+        self.steam_branch = get("STEAM_BRANCH")          # empty = keep the branch that is installed
+        self.update_cmd = get("UPDATE_CMD")              # e.g. LinuxGSM "sdtdserver update" (used instead of steamcmd)
+        self.server_config_file = get("SERVER_CONFIG_FILE")  # protected during updates
+        # bot self-updates (/7dtd bot-update): where new versions are downloaded from
+        self.update_url = get("UPDATE_URL").rstrip("/")
+        self.auto_update_bot = get("AUTO_UPDATE_BOT", "true").lower() in ("1", "true", "yes")
+        try:
+            self.bot_update_check_hours = float(get("BOT_UPDATE_CHECK_HOURS", "6") or 0)
+        except ValueError:
+            self.bot_update_check_hours = 6.0
+        try:
+            self.update_check_hours = float(get("UPDATE_CHECK_HOURS", "6") or 0)
+        except ValueError:
+            self.update_check_hours = 6.0
+
+        def get_bool(key, default):
+            return get(key, "true" if default else "false").lower() in ("1", "true", "yes", "on")
+
+        def get_float(key, default):
+            try:
+                return float(get(key, str(default)) or 0)
+            except ValueError:
+                return float(default)
+        # world: startup watch, backups, repair
+        self.log_file = get("LOG_FILE")                      # empty = found automatically
+        self.save_dir = get("SAVE_DIR")                      # empty = found from serverconfig.xml
+        self.backup_dir = get("BACKUP_DIR")                  # empty = <bot folder>/world-backups
+        self.backup_hours = get_float("BACKUP_HOURS", 6)
+        self.backup_keep = get_int("BACKUP_KEEP", 8)
+        self.backup_channel = get_int("BACKUP_CHANNEL_ID")
+        self.backup_upload = get_bool("BACKUP_UPLOAD", True)
+        self.backup_upload_max_parts = get_int("BACKUP_UPLOAD_MAX_PARTS", 8)
+        self.auto_repair = get_bool("AUTO_REPAIR", True)
+        self.startup_warn_minutes = get_float("STARTUP_WARN_MINUTES", 20)
+        self.disk_warn_percent = get_float("DISK_WARN_PERCENT", 90)
+        # info display
+        self.info_channel = get_int("INFO_CHANNEL_ID")
+        self.info_message = get_int("INFO_MESSAGE_ID")
+        self.server_address = get("SERVER_ADDRESS")
+        self.show_password = get_bool("SHOW_PASSWORD", True)
+        # Claude (/7dtd diagnose), optional
+        self.anthropic_key = get("ANTHROPIC_API_KEY")
+        self.claude_model = get("CLAUDE_MODEL", "claude-opus-5-5")
+        self.ai_auto_diagnose = get_bool("AI_AUTO_DIAGNOSE", True)
+
+    def save(self, key, value):
+        """Write KEY=value into the config file (replacing an existing line)."""
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except FileNotFoundError:
+            lines = []
+        out, done = [], False
+        for line in lines:
+            if not line.lstrip().startswith("#") and "=" in line and line.split("=", 1)[0].strip() == key:
+                if not done:
+                    out.append("%s=%s" % (key, value))
+                    done = True
+                continue
+            out.append(line)
+        if not done:
+            out.append("%s=%s" % (key, value))
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("\n".join(out) + "\n")
+        os.replace(tmp, self.path)
+
+
+# --------------------------------------------------------------------------- telnet
+
+# Log lines start with a timestamp: "2024-05-01T12:00:00 1234.567 INF ..."
+# Command output does not, which is how we capture the response of a command.
+TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\s")
+IAC_RE = re.compile(rb"\xff[\xfb-\xfe].|\xff[\xf0-\xfa]", re.S)
+CHAT_RE = re.compile(
+    r"Chat \(from '(?P<src>[^']*)', entity id '(?P<eid>[^']*)', to '(?P<to>[^']*)'\): "
+    r"'(?P<name>.*?)': (?P<msg>.*)$"
+)
+GMSG_RE = re.compile(r"\bGMSG: (?P<msg>.*)$")
+PLAYER_RE = re.compile(r"^\s*\d+\. id=(?P<id>\d+), (?P<name>.*?), pos=")
+TOTAL_RE = re.compile(r"Total of (\d+) in the game")
+TIME_RE = re.compile(r"Day (\d+), (\d{1,2}:\d{2})")
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+class AuthError(Exception):
+    pass
+
+
+class TelnetClient:
+    """Keeps a connection to the 7DTD telnet console open, reconnecting forever."""
+
+    def __init__(self, host, port, password, on_line, on_state):
+        self.host, self.port, self.password = host, port, password
+        self._on_line = on_line
+        self._on_state = on_state
+        self.connected = False
+        self._writer = None
+        self._lock = asyncio.Lock()
+        self._capture = None
+        self._capture_last = 0.0
+        self._quiet = False
+
+    async def run(self):
+        delay = 5
+        while True:
+            wait = delay
+            try:
+                await self._session()
+                reason = "connection closed by server"
+                delay = 5
+            except AuthError as e:
+                reason = str(e)
+                wait = 300  # don't get our IP blocked for too many failed logins
+            except asyncio.CancelledError:
+                raise
+            except (OSError, ConnectionError, asyncio.TimeoutError) as e:
+                reason = str(e) or e.__class__.__name__
+                delay = min(delay * 2, 30)
+            except Exception as e:  # pragma: no cover - safety net
+                log.exception("Unexpected telnet error")
+                reason = repr(e)
+            log.warning("Telnet: %s (retrying in %ss)", reason, wait)
+            await self._on_state(False, reason)
+            await asyncio.sleep(wait)
+
+    async def _session(self):
+        log.info("Connecting to telnet %s:%s", self.host, self.port)
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(self.host, self.port), 10)
+        try:
+            buf = await self._login(reader, writer)
+            self._writer = writer
+            self.connected = True
+            log.info("Telnet connected")
+            await self._on_state(True, None)
+            while True:
+                *lines, buf = buf.split(b"\n")
+                for raw in lines:
+                    self._handle(raw)
+                chunk = await reader.read(65536)
+                if not chunk:
+                    return
+                buf += IAC_RE.sub(b"", chunk)
+        finally:
+            self.connected = False
+            self._writer = None
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    async def _login(self, reader, writer):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 20
+        buf, sent = b"", False
+        while loop.time() < deadline:
+            try:
+                chunk = await asyncio.wait_for(reader.read(4096), 3)
+            except asyncio.TimeoutError:
+                if not sent:
+                    return buf  # no password prompt: console is open
+                continue
+            if not chunk:
+                raise ConnectionError("server closed the connection during login")
+            buf += IAC_RE.sub(b"", chunk)
+            low = buf.lower()
+            if b"incorrect" in low or b"wrong password" in low:
+                raise AuthError("telnet login failed: wrong TELNET_PASSWORD")
+            if sent and b"logon successful" in low:
+                end = buf.find(b"\n", low.find(b"logon successful"))
+                return buf[end + 1:] if end >= 0 else b""
+            if not sent and b"password" in low:
+                if not self.password:
+                    raise AuthError("server asks for a telnet password but TELNET_PASSWORD is empty")
+                writer.write(self.password.encode("utf-8") + b"\r\n")
+                await writer.drain()
+                sent, buf = True, b""
+            elif not sent and b"connected with" in low:
+                return buf
+        raise ConnectionError("timed out during telnet login")
+
+    def _handle(self, raw):
+        line = raw.decode("utf-8", "replace").rstrip()
+        if not line.strip():
+            return
+        if self._capture is not None:
+            if not TS_RE.match(line):
+                self._capture.append(line)
+                self._capture_last = time.monotonic()
+                if self._quiet:
+                    return
+            elif self._quiet and "Executing command '" in line and "by Telnet" in line:
+                return
+        self._on_line(line)
+
+    def _write(self, cmd):
+        if not self.connected or self._writer is None:
+            raise ConnectionError("not connected to the game server")
+        cmd = cmd.replace("\r", " ").replace("\n", " ")
+        self._writer.write((cmd + "\r\n").encode("utf-8"))
+
+    async def send(self, cmd):
+        async with self._lock:
+            self._write(cmd)
+            await self._writer.drain()
+
+    async def run_command(self, cmd, timeout=3.0, quiet=False):
+        """Send a command and return the (un-timestamped) output lines it produced."""
+        async with self._lock:
+            self._capture, self._quiet, self._capture_last = [], quiet, 0.0
+            try:
+                self._write(cmd)
+                await self._writer.drain()
+                start = time.monotonic()
+                while time.monotonic() - start < timeout:
+                    await asyncio.sleep(0.1)
+                    if self._capture and time.monotonic() - self._capture_last > 0.6:
+                        break
+                return list(self._capture)
+            finally:
+                self._capture, self._quiet = None, False
+
+
+# --------------------------------------------------------------------------- world: startup watch, backups, repair
+import fcntl
+import glob
+import hashlib
+import io
+import json
+import tarfile
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+UPD_DIR = os.path.join(APP_DIR, "updates")
+
+GAME_BINARY = b"7DaysToDieServer.x86_64"
+LOGLINE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\s+[\d.]+\s+([A-Z]{3})\s?(.*)$")
+REGION_NAME_RE = re.compile(r"^r\.-?\d+\.-?\d+\.7rg$")
+REGION_ERR_RE = re.compile(r"Incorrect region file header!?\s*(\S+\.7rg)")
+INIT_KICK_RE = re.compile(r"Kicking player \(Server is still initializing\)")
+LEFTOVER_RE = re.compile(r"^error_backup_.*|.*\.bak$")
+BACKUP_RE = re.compile(r"^world-(\d{8}-\d{6})(?:-([a-z-]+))?\.tar\.gz$")
+LP_LINE_RE = re.compile(r"^\s*\d+\. id=(\d+), (.*?), pos=\(.*?\), rot=\(.*?\), (.*)$")
+PRIVATE_IP_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+
+
+def ts_to_epoch(ts):
+    try:
+        return time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%S"))
+    except (TypeError, ValueError):
+        return time.time()
+
+
+def ago(seconds):
+    seconds = int(max(seconds, 0))
+    if seconds < 90:
+        return "%ds" % seconds
+    if seconds < 5400:
+        return "%dm" % (seconds // 60)
+    if seconds < 172800:
+        return "%dh %dm" % (seconds // 3600, seconds % 3600 // 60)
+    return "%dd %dh" % (seconds // 86400, seconds % 86400 // 3600)
+
+
+# ---- game process / files
+
+def game_pids():
+    pids = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or pid == str(os.getpid()):
+            continue
+        try:
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                if GAME_BINARY in f.read().split(b"\0")[0]:
+                    pids.append(int(pid))
+        except OSError:
+            pass
+    return pids
+
+
+def game_process_running():
+    """True if a 7 Days to Die server process runs on this machine/container."""
+    return bool(game_pids())
+
+
+def game_user_ids(cfg):
+    try:
+        pw = pwd.getpwnam(cfg.game_user or "root")
+        return pw.pw_uid, pw.pw_gid, pw.pw_dir
+    except KeyError:
+        return 0, 0, "/root"
+
+
+def chown_tree(cfg, path):
+    """Give restored files the owner of the folder they're in (the game's user)."""
+    if os.geteuid() != 0:
+        return
+    try:
+        st = os.stat(os.path.dirname(path.rstrip("/")))
+        uid, gid = st.st_uid, st.st_gid
+    except OSError:
+        uid, gid, _ = game_user_ids(cfg)
+    for root, dirs, files in os.walk(path):
+        for n in [root] + [os.path.join(root, x) for x in dirs + files]:
+            try:
+                os.lchown(n, uid, gid)
+            except OSError:
+                pass
+
+
+def find_server_config(cfg):
+    for p in (cfg.server_config_file, os.path.join(cfg.server_dir, "serverconfig.xml") if cfg.server_dir else ""):
+        if p and os.path.isfile(p):
+            return p
+    return None
+
+
+def xml_props(path):
+    """All <property name=".." value=".."/> of serverconfig.xml (commented-out ones skipped)."""
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = re.sub(r"<!--.*?-->", "", f.read(), flags=re.S)
+    except OSError:
+        return {}
+    return {m.group(1): m.group(2) for m in re.finditer(r'<property\s+name="([^"]+)"\s+value="([^"]*)"', text)}
+
+
+def find_save_dir(cfg, hint=None):
+    """The folder of the world save (…/Saves/<World>/<GameName>), which holds Region/."""
+    if cfg.save_dir:
+        return cfg.save_dir
+    if hint:
+        d = os.path.dirname(os.path.dirname(hint))
+        if os.path.isdir(os.path.join(d, "Region")):
+            return d
+    props = xml_props(find_server_config(cfg))
+    name = props.get("GameName") or "MyGame"
+    world = props.get("GameWorld") or ""
+    bases = []
+
+    def absolute(p):
+        return p if os.path.isabs(p) else os.path.join(cfg.server_dir or "/", p)
+    if props.get("SaveGameFolder"):
+        bases.append(absolute(props["SaveGameFolder"]))
+    if props.get("UserDataFolder"):
+        bases.append(os.path.join(absolute(props["UserDataFolder"]), "Saves"))
+    homes = [game_user_ids(cfg)[2]]
+    for owned in (find_server_config(cfg), cfg.server_dir):
+        try:
+            homes.append(pwd.getpwuid(os.stat(owned).st_uid).pw_dir)
+        except (TypeError, OSError, KeyError):
+            pass
+    for h in dict.fromkeys(homes):
+        bases.append(os.path.join(h, ".local", "share", "7DaysToDie", "Saves"))
+    for b in bases:
+        if world and world.upper() != "RWG" and os.path.isdir(os.path.join(b, world, name, "Region")):
+            return os.path.join(b, world, name)
+        found = [d for d in glob.glob(os.path.join(glob.escape(b), "*", glob.escape(name)))
+                 if os.path.isdir(os.path.join(d, "Region"))]
+        if found:
+            return max(found, key=os.path.getmtime)
+    return None
+
+
+def find_log_file(cfg):
+    if cfg.log_file:
+        return cfg.log_file
+    for pid in game_pids():
+        try:
+            with open("/proc/%d/cmdline" % pid, "rb") as f:
+                args = [a.decode(errors="replace") for a in f.read().split(b"\0")]
+            cwd = os.readlink("/proc/%d/cwd" % pid)
+        except OSError:
+            continue
+        for i, a in enumerate(args):
+            if a == "-logfile" and i + 1 < len(args):
+                return args[i + 1] if os.path.isabs(args[i + 1]) else os.path.join(cwd, args[i + 1])
+    if cfg.server_dir:
+        logs = glob.glob(os.path.join(glob.escape(cfg.server_dir), "output_log*.txt"))
+        if logs:
+            return max(logs, key=os.path.getmtime)
+    return None
+
+
+# ---- damaged world files
+
+def region_problem(path):
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            head = f.read(4)
+    except OSError:
+        return "can't be read"
+    if size == 0:
+        return "empty"
+    if not head.startswith(b"7rg"):
+        return "damaged header"
+    return None
+
+
+def scan_save(save_dir, reported=()):
+    """-> ({file: why}, [leftover files]) for the world's Region folder."""
+    region = os.path.join(save_dir, "Region")
+    damaged, leftovers = {}, []
+    try:
+        names = sorted(os.listdir(region))
+    except OSError:
+        return damaged, leftovers
+    for f in names:
+        p = os.path.join(region, f)
+        if not os.path.isfile(p):
+            continue
+        if REGION_NAME_RE.match(f):
+            why = region_problem(p)
+            if why:
+                damaged[f] = why
+        elif LEFTOVER_RE.match(f):
+            leftovers.append(f)
+    for path in reported:
+        f = os.path.basename(path)
+        if f not in damaged and os.path.exists(os.path.join(region, f)):
+            damaged[f] = "the game said it's damaged"
+    return damaged, leftovers
+
+
+class RepairLock:
+    """One repair/restore at a time, also between the bot and `7dtd repair` in a shell."""
+
+    def __init__(self):
+        self.f = None
+
+    def acquire(self):
+        os.makedirs(UPD_DIR, exist_ok=True)
+        self.f = open(os.path.join(UPD_DIR, ".world-lock"), "w")
+        try:
+            fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            self.f.close()
+            self.f = None
+            return False
+
+    def release(self):
+        if self.f:
+            fcntl.flock(self.f, fcntl.LOCK_UN)
+            self.f.close()
+            self.f = None
+
+
+# ---- backups
+
+def backup_folder(cfg):
+    return cfg.backup_dir or os.path.join(APP_DIR, "world-backups")
+
+
+def list_backups(cfg):
+    """Newest first: [{'path','name','time','size','tag','damaged'}]"""
+    folder = backup_folder(cfg)
+    out = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return out
+    for n in names:
+        m = BACKUP_RE.match(n)
+        if not m:
+            continue
+        p = os.path.join(folder, n)
+        info = {}
+        try:
+            with open(p + ".json", encoding="utf-8") as f:
+                info = json.load(f)
+        except (OSError, ValueError):
+            pass
+        try:
+            size = os.path.getsize(p)
+        except OSError:
+            continue
+        out.append({"path": p, "name": n, "time": ts_to_epoch(time.strftime(
+            "%Y-%m-%dT%H:%M:%S", time.strptime(m.group(1), "%Y%m%d-%H%M%S"))),
+            "size": size, "tag": m.group(2) or "", "damaged": info.get("damaged", [])})
+    return sorted(out, key=lambda b: b["name"][7:22], reverse=True)
+
+
+async def make_backup(cfg, save_dir, tag="", prune=True):
+    """tar.gz of the whole save folder. -> backup dict"""
+    folder = backup_folder(cfg)
+    os.makedirs(folder, exist_ok=True)
+    damaged, _ = scan_save(save_dir)
+    name = "world-%s%s.tar.gz" % (time.strftime("%Y%m%d-%H%M%S"), "-" + tag if tag else "")
+    final = os.path.join(folder, name)
+    tmp = os.path.join(folder, "." + name + ".part")
+    parent, base = os.path.split(save_dir.rstrip("/"))
+    args = ["tar", "-C", parent, "-I", "gzip -1", "-cf", tmp, base]
+    if shutil.which("ionice"):
+        args = ["ionice", "-c3"] + args
+    if shutil.which("nice"):
+        args = ["nice", "-n", "10"] + args
+    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.DEVNULL,
+                                                stderr=asyncio.subprocess.PIPE)
+    _, err = await proc.communicate()
+    # tar exits 1 when a file changed while it was read (the game saving): the archive is still usable
+    if proc.returncode not in (0, 1) or not os.path.exists(tmp):
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise RuntimeError("tar failed: %s" % err.decode(errors="replace").strip()[-300:])
+    os.replace(tmp, final)
+    with open(final + ".json", "w", encoding="utf-8") as f:
+        json.dump({"save_dir": save_dir, "damaged": sorted(damaged), "made": time.time()}, f)
+    if prune:
+        prune_backups(cfg)
+    return {"path": final, "name": name, "size": os.path.getsize(final), "damaged": sorted(damaged),
+            "time": time.time(), "tag": tag}
+
+
+def prune_backups(cfg):
+    """Keep the newest BACKUP_KEEP, plus one per day for a week, plus the newest 3 safety backups."""
+    items = list_backups(cfg)
+    plain = [b for b in items if not b["tag"]]
+    safety = [b for b in items if b["tag"]]
+    keep = {b["path"] for b in plain[:max(cfg.backup_keep, 1)]}
+    days = set()
+    for b in plain:
+        day = time.strftime("%Y%m%d", time.localtime(b["time"]))
+        if day not in days and len(days) < 7:
+            days.add(day)
+            keep.add(b["path"])
+    keep |= {b["path"] for b in safety[:3]}
+    for b in items:
+        if b["path"] not in keep:
+            for p in (b["path"], b["path"] + ".json"):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+
+def file_hash(path):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def restore_plan(cfg, names, save_dir=None):
+    """For each damaged region file: the newest backup with a healthy copy (or None).
+    A copy identical to the damaged file is skipped (damage deeper than the header looks healthy otherwise)."""
+    plan = {n: None for n in names}
+    wanted = set(names)
+    current = {n: file_hash(os.path.join(save_dir, "Region", n)) for n in names} if save_dir else {}
+    for b in list_backups(cfg):
+        if not wanted:
+            break
+        todo = wanted - set(b["damaged"])
+        if not todo:
+            continue
+        try:
+            with tarfile.open(b["path"], "r:gz") as t:
+                for m in t:
+                    base = os.path.basename(m.name)
+                    if base in todo and m.isfile() and m.name.split("/")[-2:-1] == ["Region"] and m.size > 0:
+                        f = t.extractfile(m)
+                        data = f.read() if f else b""
+                        if data.startswith(b"7rg") and hashlib.sha256(data).hexdigest() != current.get(base):
+                            plan[base] = b
+                            todo.discard(base)
+                            wanted.discard(base)
+        except (OSError, tarfile.TarError, EOFError):
+            log.warning("Backup %s can't be read", b["name"])
+    return plan
+
+
+def restore_region_files(save_dir, plan):
+    """Write the healthy copies from `plan` ({name: backup}) into the Region folder."""
+    region = os.path.join(save_dir, "Region")
+    by_backup = collections.defaultdict(set)
+    for name, b in plan.items():
+        if b:
+            by_backup[b["path"]].add(name)
+    done = []
+    for path, names in by_backup.items():
+        with tarfile.open(path, "r:gz") as t:
+            for m in t:
+                base = os.path.basename(m.name)
+                if base in names and m.isfile() and m.name.split("/")[-2:-1] == ["Region"]:
+                    tmp = os.path.join(region, "." + base + ".restore")
+                    with t.extractfile(m) as src, open(tmp, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    os.replace(tmp, os.path.join(region, base))
+                    names.discard(base)
+                    done.append(base)
+    return done
+
+
+def move_aside(cfg, save_dir, names):
+    """Move damaged/leftover files out of the world (kept in the backup folder, never deleted)."""
+    if not names:
+        return None
+    dst = os.path.join(backup_folder(cfg), "damaged-files", time.strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(dst, exist_ok=True)
+    for n in names:
+        try:
+            shutil.move(os.path.join(save_dir, "Region", n), os.path.join(dst, n))
+        except OSError:
+            log.warning("Could not move %s", n, exc_info=True)
+    return dst
+
+
+async def restore_full(cfg, save_dir, backup):
+    """Replace the whole save folder with the one in `backup`."""
+    parent = os.path.dirname(save_dir.rstrip("/"))
+    tmpd = os.path.join(parent, ".7dtd-restore-%d" % int(time.time()))
+    os.makedirs(tmpd)
+    try:
+        proc = await asyncio.create_subprocess_exec("tar", "-xzf", backup["path"], "-C", tmpd,
+                                                    stderr=asyncio.subprocess.PIPE)
+        _, err = await proc.communicate()
+        if proc.returncode != 0:
+            raise RuntimeError("tar failed: %s" % err.decode(errors="replace").strip()[-300:])
+        tops = os.listdir(tmpd)
+        if len(tops) != 1 or not os.path.isdir(os.path.join(tmpd, tops[0], "Region")):
+            raise RuntimeError("that backup doesn't contain a world folder")
+        old = save_dir.rstrip("/") + ".old-%d" % int(time.time())
+        os.rename(save_dir, old)
+        os.rename(os.path.join(tmpd, tops[0]), save_dir)
+        chown_tree(cfg, save_dir)
+        shutil.rmtree(old, ignore_errors=True)
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
+
+
+def split_file(path, part_size):
+    """Yield (index, bytes) chunks of a file."""
+    with open(path, "rb") as f:
+        i = 0
+        while True:
+            data = f.read(part_size)
+            if not data:
+                return
+            i += 1
+            yield i, data
+
+
+# ---- watching the game log: starting / ready / stuck
+
+class StartupWatch:
+    """Reads game log lines and works out whether the server is starting, ready or stuck."""
+
+    def __init__(self, on_event=None):
+        self.on_event = on_event or (lambda kind, info, live: None)
+        self.state = "unknown"      # unknown, starting, ready, stuck, offline
+        self.runs = 0
+        self.started_at = None
+        self.ready_at = None
+        self.region_errors = []
+        self.init_kicks = 0
+        self.errors = collections.deque(maxlen=40)
+        self.slow_warned = False
+
+    def _emit(self, kind, info, live):
+        try:
+            self.on_event(kind, info, live)
+        except Exception:
+            log.exception("watch event failed")
+
+    def feed(self, line, live=True):
+        m = LOGLINE_RE.match(line)
+        msg = m.group(3).strip() if m else line.strip()
+        when = ts_to_epoch(m.group(1)) if m else time.time()
+        if m and msg == "StartGame":
+            self.state, self.runs, self.started_at, self.ready_at = "starting", self.runs + 1, when, None
+            self.region_errors, self.init_kicks, self.slow_warned = [], 0, False
+            self.errors.clear()
+            self._emit("starting", {}, live)
+            return
+        if m and msg.startswith("StartGame done"):
+            if self.state in ("starting", "unknown"):
+                self.state, self.ready_at = "ready", when
+                self._emit("ready", {"took": when - (self.started_at or when)}, live)
+            return
+        if (m and m.group(2) in ("ERR", "EXC")) or msg.startswith("Exception"):
+            self.errors.append(line.strip()[:400])
+        r = REGION_ERR_RE.search(line)
+        if r:
+            if r.group(1) not in self.region_errors:
+                self.region_errors.append(r.group(1))
+                if self.state in ("starting", "unknown", "stuck"):
+                    self.state = "stuck"
+                    self._emit("stuck", {"why": "region", "files": list(self.region_errors)}, live)
+            return
+        if INIT_KICK_RE.search(line):
+            self.init_kicks += 1
+            if self.state == "starting" and when - (self.started_at or when) > 300:
+                self.state = "stuck"
+                self._emit("stuck", {"why": "kicks"}, live)
+
+    def check_slow(self, minutes):
+        if self.state == "starting" and not self.slow_warned and self.started_at \
+                and time.time() - self.started_at > minutes * 60:
+            self.slow_warned = True
+            self._emit("slow", {"minutes": int((time.time() - self.started_at) // 60)}, True)
+
+
+class GameLog:
+    """Follows the game's log file (also across restarts, which start a new file)."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.path = None
+        self.ident = None
+        self.pos = 0
+        self.partial = b""
+        self._found_at = 0.0
+
+    def read_new(self):
+        """-> (lines, replay). replay=True when a file is read from the start for the first time."""
+        if self.path is None or time.monotonic() - self._found_at > 15:
+            self.path, self._found_at = find_log_file(self.cfg), time.monotonic()
+        if not self.path:
+            return [], False
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            return [], False
+        replay = False
+        ident = (self.path, st.st_ino)
+        if ident != self.ident or st.st_size < self.pos:
+            replay = self.ident is None        # first file we see: catch up quietly
+            self.ident, self.pos, self.partial = ident, 0, b""
+        if st.st_size == self.pos:
+            return [], replay
+        with open(self.path, "rb") as f:
+            f.seek(self.pos)
+            data = f.read(64 * 1024 * 1024 if replay else 4 * 1024 * 1024)
+        self.pos += len(data)
+        data = self.partial + data
+        lines = data.split(b"\n")
+        self.partial = lines.pop()
+        return [l.decode("utf-8", "replace").rstrip("\r") for l in lines], replay
+
+
+# ---- stopping / starting the game (shared by the bot and the `7dtd` shell command)
+
+def game_unit(cfg):
+    m = re.match(r"^\s*systemctl\s+start\s+(\S+)\s*$", cfg.start_cmd or "")
+    return m.group(1) if m else None
+
+
+async def telnet_oneshot(cfg, commands, wait=5):
+    """Send console commands without the bot (used by the shell command)."""
+    try:
+        r, w = await asyncio.wait_for(asyncio.open_connection(cfg.telnet_host, cfg.telnet_port), 5)
+    except (OSError, asyncio.TimeoutError):
+        return False
+    try:
+        await asyncio.sleep(1)
+        if cfg.telnet_password:
+            w.write((cfg.telnet_password + "\r\n").encode())
+            await asyncio.sleep(1)
+        for c in commands:
+            w.write((c + "\r\n").encode())
+            await w.drain()
+            await asyncio.sleep(wait)
+        return True
+    except OSError:
+        return False
+    finally:
+        w.close()
+
+
+class GameControl:
+    def __init__(self, cfg, telnet=None):
+        self.cfg = cfg
+        self.telnet = telnet
+
+    async def wait_gone(self, seconds):
+        for _ in range(seconds):
+            if not game_process_running():
+                return True
+            await asyncio.sleep(1)
+        return not game_process_running()
+
+    async def stop(self, save=True):
+        """save=True: save + clean shutdown. save=False (stuck start): stop it without letting it save."""
+        if not game_process_running():
+            return True
+        unit = game_unit(self.cfg)
+        if save:
+            sent = False
+            if self.telnet is not None and self.telnet.connected:
+                try:
+                    await self.telnet.run_command("saveworld", timeout=20)
+                    await self.telnet.send("shutdown")
+                    sent = True
+                except Exception:
+                    pass
+            elif self.telnet is None:
+                sent = await telnet_oneshot(self.cfg, ["saveworld", "shutdown"])
+            if sent and await self.wait_gone(120):
+                if unit:
+                    await run_shell("systemctl stop %s" % unit, timeout=30)
+                return True
+            if self.cfg.stop_cmd:
+                await run_shell(self.cfg.stop_cmd, timeout=240)
+            elif unit:
+                await run_shell("systemctl stop %s" % unit, timeout=240)
+            if await self.wait_gone(30):
+                return True
+        # hard stop: for a server that is stuck (or ignores the shutdown)
+        if unit:
+            await run_shell("systemctl kill --signal=SIGKILL %s; systemctl stop %s" % (unit, unit), timeout=60)
+        for pid in game_pids():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        return await self.wait_gone(30)
+
+    async def start(self):
+        if not self.cfg.start_cmd:
+            return 1, "START_CMD isn't set"
+        return await run_shell(self.cfg.start_cmd)
+
+
+async def wait_for_start(watch, runs_before, pump, timeout=1800):
+    """After starting the game: -> 'ready' | 'stuck' | 'crashed' | 'timeout'"""
+    end = time.monotonic() + timeout
+    begun = time.monotonic()
+    while time.monotonic() < end:
+        await pump()
+        if watch.runs > runs_before and watch.state in ("ready", "stuck"):
+            return watch.state
+        if time.monotonic() - begun > 90 and not game_process_running():
+            return "crashed"
+        await asyncio.sleep(2)
+    return "timeout"
+
+
+async def repair_world(cfg, ctl, watch, pump, progress, allow_reset=False, only_restorable=False):
+    """The all-in-one fix. Returns a dict describing what happened (see repair_embed)."""
+    rep = {"save": None, "found": {}, "restored": {}, "reset": [], "leftovers": [], "moved_to": None,
+           "safety_backup": None, "result": None, "error": None, "needs_ok": [], "rounds": 0}
+    hint = watch.region_errors[0] if watch.region_errors else None
+    save = find_save_dir(cfg, hint)
+    rep["save"] = save
+    if not save:
+        rep["error"] = "Couldn't find the world's save folder. Set `SAVE_DIR=` in config.env."
+        return rep
+    was_running = game_process_running()
+    for round_ in range(3):
+        rep["rounds"] = round_ + 1
+        damaged, leftovers = scan_save(save, watch.region_errors if (round_ or watch.state == "stuck") else ())
+        if not damaged and not leftovers:
+            if round_ == 0:
+                rep["result"] = "clean"
+            break
+        rep["found"].update(damaged)
+        await progress("\U0001F50E Found %d damaged file(s). Looking for good copies in the backups…" % len(damaged))
+        plan = await asyncio.get_running_loop().run_in_executor(None, restore_plan, cfg, list(damaged), save)
+        missing = [n for n, b in plan.items() if not b]
+        if missing and (only_restorable or not allow_reset):
+            rep["needs_ok"] = missing
+            rep["result"] = "needs_ok"
+            return rep
+        await progress("\U0001F6D1 Stopping the game server…")
+        if not await ctl.stop(save=watch.state == "ready"):
+            rep["error"] = "The game server didn't stop, so I didn't touch any files."
+            return rep
+        if round_ == 0:
+            await progress("\U0001F4BE Safety backup of the world as it is now…")
+            try:
+                rep["safety_backup"] = (await make_backup(cfg, save, "before-repair"))["name"]
+            except Exception as ex:
+                rep["error"] = "Safety backup failed (%s), so I didn't touch any files." % ex
+                return rep
+        await progress("\U0001FA79 Fixing %d file(s)…" % len(damaged))
+        moved = move_aside(cfg, save, [n for n in damaged] + leftovers)
+        rep["moved_to"] = rep["moved_to"] or moved
+        done = await asyncio.get_running_loop().run_in_executor(None, restore_region_files, save, plan)
+        for n in done:
+            rep["restored"][n] = plan[n]["name"]
+        rep["reset"] += [n for n in damaged if n not in done]
+        rep["leftovers"] += leftovers
+        chown_tree(cfg, os.path.join(save, "Region"))
+        if not cfg.start_cmd:
+            rep["result"] = "not_started"
+            return rep
+        if not was_running and round_ == 0 and watch.state not in ("stuck",):
+            rep["result"] = "fixed_offline"
+            return rep
+        await progress("▶ Starting the game server and watching it load…")
+        runs = watch.runs
+        rc, out = await ctl.start()
+        if rc != 0:
+            rep["error"] = "Start command failed: %s" % out[-300:]
+            return rep
+        rep["result"] = await wait_for_start(watch, runs, pump)
+        if rep["result"] != "stuck" or not watch.region_errors:
+            break
+    return rep
+
+
+# ---- player statistics (for the info display)
+
+class Stats:
+    def __init__(self, path):
+        self.path = path
+        self.data = {"players": {}, "peak": 0, "peak_at": 0, "joins": 0, "since": time.time(), "max_day": 0}
+        try:
+            with open(path, encoding="utf-8") as f:
+                self.data.update(json.load(f))
+        except (OSError, ValueError):
+            pass
+        self.online = set()
+        self.last_poll = 0.0
+
+    def save(self):
+        tmp = self.path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.data, f)
+            os.replace(tmp, self.path)
+        except OSError:
+            log.warning("Could not save stats", exc_info=True)
+
+    def update(self, lp_lines, day=None):
+        now = time.time()
+        step = now - self.last_poll if self.last_poll and now - self.last_poll < 600 else 0
+        self.last_poll = now
+        seen = set()
+        for line in lp_lines:
+            m = LP_LINE_RE.match(line)
+            if not m:
+                continue
+            kv = dict(re.findall(r"(\w+)=([^,]*)", m.group(3)))
+            key = kv.get("pltfmid") or kv.get("crossid") or m.group(2)
+            seen.add(key)
+            p = self.data["players"].setdefault(key, {"name": m.group(2), "time": 0, "zombies": 0, "deaths": 0,
+                                                      "level": 0, "first": now, "sessions": 0})
+            p["name"] = m.group(2)
+            p["last"] = now
+            if key in self.online:
+                p["time"] += step
+            else:
+                p["sessions"] += 1
+                self.data["joins"] += 1
+            for k in ("zombies", "deaths", "level"):
+                try:
+                    p[k] = max(p.get(k, 0), int(kv.get(k, 0)))
+                except ValueError:
+                    pass
+        self.online = seen
+        if len(seen) > self.data["peak"]:
+            self.data["peak"], self.data["peak_at"] = len(seen), now
+        if day and day > self.data.get("max_day", 0):
+            self.data["max_day"] = day
+        self.save()
+        return len(seen)
+
+    def top(self, key, n=3):
+        ps = [p for p in self.data["players"].values() if p.get(key)]
+        return sorted(ps, key=lambda p: p[key], reverse=True)[:n]
+
+
+ZOMBIE_SPEED = {"0": "walk", "1": "jog", "2": "run", "3": "sprint", "4": "go nightmare-fast"}
+DROP_ON_DEATH = {"0": "keep everything", "1": "drop everything", "2": "drop their toolbelt",
+                 "3": "drop their backpack", "4": "lose everything (deleted!)"}
+PVP_MODE = {"0": "no player killing", "1": "only allies can hurt each other", "2": "only strangers can hurt each other",
+            "3": "everyone can kill everyone"}
+
+
+def server_facts(props, stats):
+    f = []
+    p = props.get
+    if p("BloodMoonFrequency"):
+        f.append("\U0001F315 Blood moon hordes come every **%s** days here." % p("BloodMoonFrequency"))
+    if p("ZombieMoveNight") in ZOMBIE_SPEED:
+        f.append("\U0001F319 At night zombies **%s**. By day they **%s**." % (
+            ZOMBIE_SPEED[p("ZombieMoveNight")], ZOMBIE_SPEED.get(p("ZombieMove"), "move")))
+    if p("DropOnDeath") in DROP_ON_DEATH:
+        f.append("\U0001F480 When you die you **%s**." % DROP_ON_DEATH[p("DropOnDeath")])
+    if p("LootRespawnDays"):
+        f.append("\U0001F4E6 Loot respawns every **%s** days." % p("LootRespawnDays"))
+    if p("DayNightLength"):
+        f.append("⏱ One in-game day lasts **%s real minutes**." % p("DayNightLength"))
+    if p("AirDropFrequency") and p("AirDropFrequency") != "0":
+        f.append("\U0001FA82 Supply drops arrive every **%s** in-game hours." % p("AirDropFrequency"))
+    if p("PlayerKillingMode") in PVP_MODE:
+        f.append("⚔ PvP: **%s**." % PVP_MODE[p("PlayerKillingMode")])
+    if p("MaxSpawnedZombies"):
+        f.append("\U0001F9DF Up to **%s** zombies can be alive at once." % p("MaxSpawnedZombies"))
+    d = stats.data
+    for who in stats.top("zombies", 1):
+        f.append("\U0001F3C6 Top zombie slayer: **%s** with **%d** kills." % (esc(who["name"]), who["zombies"]))
+    for who in stats.top("time", 1):
+        f.append("⌛ Most time survived: **%s**, %s on the server." % (esc(who["name"]), ago(who["time"])))
+    for who in stats.top("deaths", 1):
+        f.append("\U0001FAA6 Most deaths: **%s** (%d). Stay strong." % (esc(who["name"]), who["deaths"]))
+    if d.get("peak"):
+        f.append("\U0001F4C8 Busiest moment: **%d** players online at once." % d["peak"])
+    if d.get("players"):
+        f.append("\U0001F465 **%d** different survivors have played here." % len(d["players"]))
+    if d.get("max_day"):
+        f.append("\U0001F4C5 This world has reached **day %d**." % d["max_day"])
+    return f
+
+
+# ---- Claude: explain what's wrong (optional, needs ANTHROPIC_API_KEY)
+
+DIAGNOSE_SYSTEM = (
+    "You help the owner of a 7 Days to Die dedicated server. It runs in a Linux container (LXC) on Proxmox and is "
+    "managed through a Discord bot. You get a status report and the newest errors from the game log; IP addresses "
+    "and player IDs are removed. Explain in plain language what is wrong and exactly what to do about it. "
+    "When one of the bot's commands fixes it, say which: /7dtd repair (finds damaged world region files, restores "
+    "them from backups or resets those areas, restarts the server and checks it loads), /7dtd backup restore "
+    "(puts back a whole world backup), /7dtd server restart, /7dtd update (game update via SteamCMD). If shell "
+    "commands are needed, give the exact commands for the container. If nothing in the evidence points to a "
+    "problem, say so. Don't guess beyond the evidence; say what information would settle it. "
+    "Write at most 1500 characters in Discord markdown with two short sections: **What's wrong** and **Fix**."
+)
+FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5"}
+
+
+def redact(text, secrets=()):
+    text = PRIVATE_IP_RE.sub("<ip>", text)
+    text = re.sub(r"\b(Steam|EOS|XBL|PSN)_[0-9A-Za-z]+", r"\1_<id>", text)
+    text = re.sub(r"\b[0-9a-f]{32}\b", "<id>", text)
+    for s in secrets:
+        if s and len(s) >= 3:
+            text = text.replace(s, "<secret>")
+    return text
+
+
+def diagnosis_report(cfg, watch, telnet_up):
+    props = xml_props(find_server_config(cfg))
+    save = find_save_dir(cfg, watch.region_errors[0] if watch.region_errors else None)
+    lines = ["Server state (from the game log): %s" % watch.state,
+             "Game process running: %s" % game_process_running(),
+             "Console (telnet) connected: %s" % telnet_up]
+    if watch.started_at:
+        lines.append("Last start: %s ago" % ago(time.time() - watch.started_at))
+    if watch.ready_at:
+        lines.append("Finished loading: %s ago" % ago(time.time() - watch.ready_at))
+    if watch.init_kicks:
+        lines.append("Players kicked with 'Server is still initializing' since that start: %d" % watch.init_kicks)
+    if watch.region_errors:
+        lines.append("Region files the game reported as damaged: %s" % ", ".join(
+            os.path.basename(p) for p in watch.region_errors))
+    if save:
+        damaged, leftovers = scan_save(save)
+        lines.append("Header check of the world's region files: %s" % (
+            ", ".join("%s (%s)" % kv for kv in damaged.items()) or "all fine"))
+        if leftovers:
+            lines.append("Leftover files in Region/: %s" % ", ".join(leftovers))
+        du = shutil.disk_usage(save)
+        lines.append("Disk: %.1f GB free of %.1f GB" % (du.free / 1e9, du.total / 1e9))
+    backups = list_backups(cfg)
+    lines.append("World backups: %d%s" % (len(backups), ", newest %s ago" % ago(time.time() - backups[0]["time"])
+                                          if backups else ""))
+    for k in ("GameWorld", "GameName", "ServerMaxPlayerCount"):
+        if props.get(k):
+            lines.append("%s: %s" % (k, props[k]))
+    lines.append("\nNewest errors from the game log (oldest first):")
+    lines += list(watch.errors)[-30:] or ["(none)"]
+    return redact("\n".join(lines), (cfg.telnet_password, props.get("ServerPassword", "")))
+
+
+async def ask_claude(cfg, report, question=""):
+    """-> (title, text). Never raises."""
+    try:
+        import anthropic
+    except ImportError:
+        return "Claude isn't installed", "Run the installer again (it installs the `anthropic` package)."
+    client = anthropic.AsyncAnthropic(api_key=cfg.anthropic_key)
+    prompt = "Status report:\n```\n%s\n```" % report
+    if question:
+        prompt += "\n\nThe owner asks: %s" % question
+    kw = dict(model=cfg.claude_model, max_tokens=16000, system=DIAGNOSE_SYSTEM, thinking={"type": "adaptive"},
+              output_config={"effort": "high"}, messages=[{"role": "user", "content": prompt}])
+    try:
+        if cfg.claude_model in FALLBACK_MODELS:
+            resp = await client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kw)
+        else:
+            resp = await client.messages.create(**kw)
+    except anthropic.AuthenticationError:
+        return "Claude: API key rejected", "Check `ANTHROPIC_API_KEY` in config.env."
+    except anthropic.RateLimitError:
+        return "Claude is busy", "Rate limited. Try again in a minute."
+    except anthropic.APIStatusError as ex:
+        return "Claude error", "The API answered %s: %s" % (ex.status_code, str(ex.message)[:300])
+    except anthropic.APIConnectionError:
+        return "Can't reach Claude", "No connection to api.anthropic.com from this container."
+    finally:
+        await client.close()
+    if resp.stop_reason == "refusal":
+        return "Claude declined", "Claude didn't answer this one. Try `/%s diagnose` with a question." % cfg.command_name
+    text = "".join(b.text for b in resp.content if b.type == "text").strip()
+    return "\U0001F916 Claude's diagnosis", text or "(no answer)"
+
+
+def repair_summary(rep, N):
+    """-> (title, text, colour) for a repair_world() result."""
+    def files(names, extra=None):
+        return "\n".join("• `%s`%s" % (n, extra(n) if extra else "") for n in names[:15]) + (
+            "\n• … and %d more" % (len(names) - 15) if len(names) > 15 else "")
+    if rep.get("error") and not rep.get("restored") and not rep.get("reset"):
+        return "⚠️ Repair stopped", rep["error"], RED
+    if rep.get("result") == "clean":
+        return "✅ No damaged world files found", (
+            "Every region file of the world looks healthy, so I didn't change anything.\n"
+            "If the server still misbehaves, try `/%s diagnose`." % N), GREEN
+    if rep.get("result") == "needs_ok":
+        ok = [n for n in rep["found"] if n not in rep["needs_ok"]]
+        text = ("These damaged files have **no good copy in any backup**:\n%s\n\n"
+                "To fix them I have to **reset those areas** of the map: they're rebuilt fresh, and anything "
+                "built there is lost. The rest of the world stays as it is, and I make a full safety backup first.\n\n"
+                "Run `/%s repair allow_reset:True` to go ahead." % (files(rep["needs_ok"]), N))
+        if ok:
+            text += "\n\nThese will be restored from backups: %s" % ", ".join("`%s`" % n for n in ok)
+        return "✋ I need your OK", text, ORANGE
+    parts = []
+    if rep.get("restored"):
+        parts.append("**Restored from backup** (nothing lost there):\n" + files(
+            list(rep["restored"]), lambda n: " ← %s" % rep["restored"][n].replace("world-", "").replace(".tar.gz", "")))
+    if rep.get("reset"):
+        parts.append("**Reset** (rebuilt fresh, buildings there are gone):\n" + files(rep["reset"]))
+    if rep.get("leftovers"):
+        parts.append("Removed %d leftover file(s) the game left behind." % len(rep["leftovers"]))
+    if rep.get("moved_to"):
+        parts.append("The damaged files are kept in `%s`." % rep["moved_to"])
+    if rep.get("safety_backup"):
+        parts.append("\U0001F4BE Safety backup first: `%s`" % rep["safety_backup"])
+    result = rep.get("result")
+    end = {
+        "ready": ("\U0001F7E2 **The server is up and players can join.**", GREEN, "✅ World repaired"),
+        "stuck": ("\U0001F534 **The server is still stuck.** Try `/%s diagnose`." % N, RED, "⚠️ Repaired, but still stuck"),
+        "crashed": ("\U0001F534 **The server stopped while loading.** Try `/%s diagnose`." % N, RED, "⚠️ Server stopped"),
+        "timeout": ("\U0001F7E1 The server is still loading after 30 minutes. Keep an eye on the console.", YELLOW,
+                    "\U0001F7E1 Repaired, still loading"),
+        "fixed_offline": ("The server was off. Start it with `/%s server start`." % N, GREEN, "✅ World repaired"),
+        "not_started": ("Start the server yourself (starting from Discord isn't set up).", GREEN, "✅ World repaired"),
+    }.get(result, (rep.get("error") or "", RED, "⚠️ Repair stopped"))
+    if rep.get("error"):
+        parts.append("⚠️ " + rep["error"])
+    parts.append(end[0])
+    if rep.get("rounds", 1) > 1:
+        parts.append("(took %d rounds: more damaged files showed up while loading)" % rep["rounds"])
+    return end[2], "\n\n".join(parts), end[1]
+# --------------------------------------------------------------------------- look & feel
+
+GREEN, RED, YELLOW, BLURPLE, ORANGE = 0x57F287, 0xED4245, 0xFEE75C, 0x5865F2, 0xF0A030
+SLATE, DARK, TEAL = 0x4F545C, 0x2B2D31, 0x1ABC9C
+EMBED_TEXT_LIMIT = 3900      # per embed description (Discord max 4096)
+MESSAGE_TEXT_LIMIT = 5800    # all embeds in one message together (Discord max 6000)
+
+# Discord "ansi" code block colours
+GRAY_, RED_, GREEN_, YELLOW_, BLUE_, PINK_, CYAN_, WHITE_ = "30", "31", "32", "33", "34", "35", "36", "37"
+RESET = "\x1b[0m"
+
+
+def ansi(code, text):
+    return "\x1b[%sm%s%s" % (code, text, RESET)
+
+
+def embed(title=None, text=None, color=BLURPLE, output=None, footer=None):
+    """Standard embed. `output` (list of lines) is shown in a code block under the text."""
+    desc = text or ""
+    if output is not None:
+        block = "\n".join(console_safe(l) for l in output) or "(no output)"
+        room = EMBED_TEXT_LIMIT - len(desc) - 20
+        if len(block) > room:
+            block = block[:max(room, 0)] + "\n… (truncated)"
+        desc = (desc + "\n" if desc else "") + "```\n%s\n```" % block
+    e = discord.Embed(title=title, description=desc or None, color=color)
+    if footer:
+        e.set_footer(text=footer)
+    return e
+
+
+def ok_embed(title, text=None, **kw):
+    return embed("✅ " + title, text, GREEN, **kw)
+
+
+def err_embed(text, title="Can't do that"):
+    return embed("⛔ " + title, text, RED)
+
+
+def info_embed(title, text=None, **kw):
+    return embed(title, text, BLURPLE, **kw)
+
+
+async def send_embeds(channel, embeds):
+    """Send embeds packed into as few messages as Discord allows (10 per message, 6000 chars)."""
+    batch, size = [], 0
+    for e in embeds:
+        n = len(e)
+        if batch and (len(batch) == 10 or size + n > MESSAGE_TEXT_LIMIT):
+            await channel.send(embeds=batch)
+            batch, size = [], 0
+        batch.append(e)
+        size += n
+    if batch:
+        await channel.send(embeds=batch)
+
+
+# --------------------------------------------------------------------------- helpers
+
+BAN_RE = re.compile(r"\b((?:EOS|Steam|XBL|PSN|EGS)_[0-9A-Za-z]+)\b(?:[^(\n]*\(([^)]*)\))?")
+ENTITY_RE = re.compile(r"^\s*(\d+)\s*[-:=.]\s*([A-Za-z][\w]*)\s*$")
+LOG_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})\s+[\d.]+\s+([A-Z]{3})\s?(.*)$")
+EXEC_RE = re.compile(r"^Executing command '(.*)' by (\w+)")
+PLAYER_EVENT_RE = re.compile(r"^Player '(.+?)' (joined the game|left the game|died|killed by '?(.*?)'?)$")
+
+# Creatures offered by /7dtd spawn when the server's own list can't be read
+DEFAULT_CREATURES = [
+    "animalChicken", "animalRabbit", "animalBoar", "animalStag", "animalWolf", "animalBear",
+    "animalZombieDog", "animalZombieVulture", "zombieBoe", "zombieJoe", "zombieArlene",
+    "zombieMarlene", "zombieFatHawaiian", "zombieNurse", "zombieScreamer", "zombieSpider",
+    "zombieBiker", "zombieUtilityWorker", "zombieDemolition", "zombieWight",
+]
+
+SLAP_OBJECTS = [
+    "a large trout", "a rotten zombie arm", "a wet sock", "an expired can of chili",
+    "a rubber chicken", "a stack of 40 raw iron", "a crumpled duct tape roll",
+    "a zombie dog's chew toy", "a cactus", "the entire patch notes", "a soggy boiled-water jar",
+    "a traffic cone", "a frozen lemon", "a very confused vulture",
+]
+
+
+def esc(text):
+    return discord.utils.escape_markdown(text)
+
+
+def console_safe(line, limit=400):
+    line = line.replace("`", "ˋ")
+    return line if len(line) <= limit else line[:limit] + " …"
+
+
+def chunk_lines(lines, limit=1900):
+    chunks, cur, size = [], [], 0
+    for line in lines:
+        if cur and size + len(line) + 1 > limit:
+            chunks.append("\n".join(cur))
+            cur, size = [], 0
+        cur.append(line)
+        size += len(line) + 1
+    if cur:
+        chunks.append("\n".join(cur))
+    return chunks
+
+
+def pretty_console_line(line, colors=True):
+    """Raw telnet line -> (short readable line, severity 0/1/2)."""
+    m = LOG_RE.match(line)
+    if not m:  # output of a command
+        return ("  " + console_safe(line)), 0
+    clock, level, msg = m.groups()
+    sev = 2 if level in ("ERR", "EXC") else 1 if level == "WRN" else 0
+    c, tag = WHITE_, None
+    chat = CHAT_RE.search(msg)
+    gmsg = GMSG_RE.search(msg)
+    ex = EXEC_RE.match(msg)
+    if chat:
+        to = chat.group("to")
+        tag, c = "chat", GREEN_
+        msg = "%s%s: %s" % ("" if to.lower() == "global" else "(%s) " % to, chat.group("name"), chat.group("msg"))
+    elif gmsg:
+        tag, c, msg = "game", CYAN_, gmsg.group("msg")
+    elif ex:
+        tag, c, msg = "cmd", PINK_, "%s  (via %s)" % (ex.group(1), ex.group(2))
+    msg = console_safe(msg)
+    if sev == 2:
+        c = RED_
+    elif sev == 1:
+        c = YELLOW_
+    lvl_color = RED_ if sev == 2 else YELLOW_ if sev == 1 else BLUE_
+    label = tag or level
+    if not colors:
+        return "%s %-4s %s" % (clock, label, msg), sev
+    return "%s %s %s" % (ansi(GRAY_, clock), ansi(lvl_color, "%-4s" % label), ansi(c, msg) if c != WHITE_ else msg), sev
+
+
+def game_event(msg):
+    """GMSG text -> (kind, pretty text)"""
+    m = PLAYER_EVENT_RE.match(msg)
+    if m:
+        name, what = esc(m.group(1)), m.group(2)
+        if what == "joined the game":
+            return "join", "\U0001F7E2 **%s** joined the game" % name
+        if what == "left the game":
+            return "leave", "\U0001F534 **%s** left the game" % name
+        if what == "died":
+            return "death", "\U0001F480 **%s** died" % name
+        return "death", "\U0001F480 **%s** was killed by **%s**" % (name, esc(m.group(3) or "?"))
+    low = msg.lower()
+    if "died" in low or "killed" in low:
+        return "death", "\U0001F480 " + esc(msg)
+    return "event", "\U0001F4E2 " + esc(msg)
+
+
+CHAT_KINDS = {  # kind: (title, colour)
+    "chat": (None, BLURPLE),
+    "join": (None, GREEN),
+    "leave": (None, RED),
+    "death": (None, SLATE),
+    "event": (None, YELLOW),
+}
+
+
+def parse_player_list(lines):
+    """[(entity_id, name), ...] from 'lp' output"""
+    return [(m.group("id"), m.group("name")) for m in (PLAYER_RE.match(l) for l in lines) if m]
+
+
+def parse_players(lines):
+    names = [n for _, n in parse_player_list(lines)]
+    total = len(names)
+    for l in lines:
+        m = TOTAL_RE.search(l)
+        if m:
+            total = int(m.group(1))
+    return total, names
+
+
+def parse_time(lines):
+    for l in lines:
+        m = TIME_RE.search(l)
+        if m:
+            return int(m.group(1)), m.group(2)
+    return None, None
+
+
+def quote(text):
+    return '"%s"' % " ".join(text.replace('"', "'").split())
+
+
+async def run_shell(cmd, timeout=900):
+    proc = await asyncio.create_subprocess_shell(
+        cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return -1, "(timed out after %ss)" % timeout
+    text = ANSI_RE.sub("", out.decode("utf-8", "replace")).replace("\r", "\n")
+    text = "\n".join(l for l in text.splitlines() if l.strip())
+    return proc.returncode, text[-1500:]
+
+
+
+# --------------------------------------------------------------------------- game updates (SteamCMD)
+
+APP_ID = "294420"  # 7 Days to Die Dedicated Server
+PROGRESS_RE = re.compile(r"Update state \(0x[0-9a-fA-F]+\) ([\w ,]+?), progress: ([\d.]+) \((\d+) / (\d+)\)")
+VERSION_RE = re.compile(r"Game version:\s*(.+?)\s*(?:Compatibility|$)")
+
+
+def read_manifest(server_dir):
+    """-> (installed build id or None, installed branch)"""
+    try:
+        with open(os.path.join(server_dir, "steamapps", "appmanifest_%s.acf" % APP_ID), encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return None, "public"
+    build = re.search(r'"buildid"\s+"(\d+)"', text)
+    beta = re.search(r'"BetaKey"\s+"([^"]+)"', text)
+    return (build.group(1) if build else None), (beta.group(1) if beta else "public")
+
+
+def as_game_user(cfg, args):
+    """Run SteamCMD as the owner of the game files (never leave root-owned files behind)."""
+    user = cfg.game_user or "root"
+    if user != "root" and os.geteuid() == 0:
+        try:
+            home = pwd.getpwnam(user).pw_dir
+        except KeyError:
+            return list(args)
+        return ["runuser", "-u", user, "--", "env", "HOME=" + home] + list(args)
+    return list(args)
+
+
+async def stream_process(args, on_line=None, timeout=3600, keep=60):
+    """Run a program, calling on_line for every output line (also '\r' progress lines)."""
+    proc = await asyncio.create_subprocess_exec(
+        *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    lines = collections.deque(maxlen=keep)
+
+    async def pump():
+        buf = b""
+        while True:
+            chunk = await proc.stdout.read(4096)
+            if not chunk:
+                break
+            buf += chunk
+            parts = re.split(rb"[\r\n]", buf)
+            buf = parts.pop()
+            for part in parts:
+                line = ANSI_RE.sub("", part.decode("utf-8", "replace")).strip()
+                if line:
+                    lines.append(line)
+                    if on_line:
+                        on_line(line)
+        await proc.wait()
+
+    try:
+        await asyncio.wait_for(pump(), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        lines.append("(stopped: took longer than %d minutes)" % (timeout // 60))
+        return -1, list(lines)
+    return proc.returncode, list(lines)
+
+
+async def latest_build(cfg, branch):
+    """Newest build id Steam offers for this branch (None if unknown)."""
+    args = as_game_user(cfg, [cfg.steamcmd, "+login", "anonymous", "+app_info_update", "1",
+                              "+app_info_print", APP_ID, "+quit"])
+    _, lines = await stream_process(args, timeout=300, keep=100000)
+    text = "\n".join(lines)
+    i = text.rfind('"branches"')
+    if i < 0:
+        return None
+    m = re.search(r'"%s"\s*\{[^{}]*?"buildid"\s+"(\d+)"' % re.escape(branch), text[i:])
+    return m.group(1) if m else None
+
+
+def progress_bar(pct, width=18):
+    full = int(round(pct / 100.0 * width))
+    return "█" * full + "░" * (width - full)
+
+
+def human_size(n):
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return "%d B" % n if unit == "B" else "%.1f %s" % (n, unit)
+        n /= 1024.0
+
+
+# --------------------------------------------------------------------------- bot self-update
+
+
+def version_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v or "")[:4]) or (0,)
+
+
+def read_small(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def write_small(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text + "\n")
+
+
+def http_get(url, timeout=30):
+    """Download a URL (runs in a thread so the bot keeps going)."""
+    import urllib.request
+
+    def get():
+        req = urllib.request.Request(url, headers={"User-Agent": "7dtd-discord-bot", "Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read().decode("utf-8")
+    return asyncio.get_running_loop().run_in_executor(None, get)
+
+
+def changes_since(changelog, current, limit=1000):
+    """The changelog sections ('## 2.1.0 ...') for versions newer than `current`."""
+    out, keep = [], False
+    for line in changelog.splitlines():
+        m = re.match(r"#+\s*v?(\d+(?:\.\d+)+)", line)
+        if m:
+            keep = version_tuple(m.group(1)) > version_tuple(current)
+            if keep:
+                out.append("**v%s**" % m.group(1))
+            continue
+        if keep and line.strip():
+            out.append(line.rstrip())
+    text = "\n".join(out)
+    return text if len(text) <= limit else text[:limit].rsplit("\n", 1)[0] + "\n…"
+
+
+# --------------------------------------------------------------------------- shell channel
+
+SHELL_MARK = "__7DTD_SHELL_DONE__"
+
+
+class ShellSession:
+    """One long-lived bash process. Messages are typed into it; output is streamed back."""
+
+    def __init__(self, on_text):
+        self._on_text = on_text
+        self.proc = None
+        self._lock = asyncio.Lock()
+
+    @property
+    def alive(self):
+        return self.proc is not None and self.proc.returncode is None
+
+    async def _start(self):
+        home = os.path.expanduser("~") or "/"
+        env = dict(os.environ)
+        env.update(TERM="dumb", NO_COLOR="1", SYSTEMD_COLORS="0", PAGER="cat", SYSTEMD_PAGER="",
+                   GIT_PAGER="cat", DEBIAN_FRONTEND="noninteractive", HOME=home)
+        self.proc = await asyncio.create_subprocess_exec(
+            "/bin/bash", "--noprofile", "--norc",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            cwd=home, env=env, start_new_session=True,
+        )
+        asyncio.get_running_loop().create_task(self._read(self.proc))
+        self._on_text("[new shell: user %s, folder %s]\n" % (getpass.getuser(), home))
+
+    async def _read(self, proc):
+        while True:
+            chunk = await proc.stdout.read(4096)
+            if not chunk:
+                break
+            self._on_text(ANSI_RE.sub("", chunk.decode("utf-8", "replace")).replace("\r\n", "\n"))
+        await proc.wait()
+        self._on_text("\n[shell closed (exit %s). A new one starts with your next command.]\n" % proc.returncode)
+
+    async def run(self, text):
+        async with self._lock:
+            if not self.alive:
+                await self._start()
+            data = text.rstrip("\n") + '\necho "%s $? $PWD"\n' % SHELL_MARK
+            self.proc.stdin.write(data.encode("utf-8"))
+            await self.proc.stdin.drain()
+
+    def _children(self):
+        kids = []
+        if not self.alive:
+            return kids
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                with open("/proc/%s/stat" % pid) as f:
+                    ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                continue
+            if ppid == self.proc.pid:
+                kids.append(int(pid))
+        return kids
+
+    def signal_running(self, sig):
+        """Send a signal to whatever command is running (not to the shell itself)."""
+        n = 0
+        for pid in self._children():
+            try:
+                os.kill(pid, sig)
+                n += 1
+            except OSError:
+                pass
+        return n
+
+    def reset(self):
+        if self.alive:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+# --------------------------------------------------------------------------- discord
+
+
+class Bridge(discord.Client):
+    MAX_BUFFER = 5000
+
+    def __init__(self, cfg):
+        intents = discord.Intents.default()
+        intents.message_content = True
+        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+        self.cfg = cfg
+        self.tree = app_commands.CommandTree(self)
+        self.telnet = TelnetClient(
+            cfg.telnet_host, cfg.telnet_port, cfg.telnet_password, self.on_game_line, self.on_telnet_state
+        )
+        self.shell = ShellSession(self.on_shell_text)
+        self.exclude = re.compile(cfg.console_exclude) if cfg.console_exclude else None
+        self.console_lines = collections.deque()
+        self.chat_events = collections.deque(maxlen=500)   # (kind, text)
+        self.notes = collections.deque(maxlen=50)           # embeds for the console channel
+        self.shell_buf = ""
+        self.shell_last = 0.0
+        self.dropped = 0
+        self.owner_ids = set()
+        self._announced = None
+        self._warned = set()
+        self._players, self._players_at = [], 0.0
+        self._creatures = None
+        self._cooldowns = {}
+        self.updating = False
+        self.steam_lock = asyncio.Lock()
+        self._notified_build = None
+        self.bot_updating = False
+        self._notified_bot = None
+        self.world_init()
+
+    # ---- lifecycle
+    async def setup_hook(self):
+        register_commands(self)
+        self.loop.create_task(self.telnet.run())
+        self.loop.create_task(self.flusher())
+        if not self.cfg.shared_bot:
+            self.loop.create_task(self.presence_loop())
+        self.loop.create_task(self.command_watchdog())
+        self.loop.create_task(self.update_check_loop())
+        self.loop.create_task(self.bot_update_loop())
+        self.loop.create_task(self.log_loop())
+        self.loop.create_task(self.health_loop())
+        self.loop.create_task(self.info_loop())
+
+    async def on_ready(self):
+        log.info("Logged in to Discord as %s (id %s), bot version %s", self.user, self.user.id, BOT_VERSION)
+        await self.report_self_update()
+        try:
+            info = await self.application_info()
+            if info.team:
+                self.owner_ids = {m.id for m in info.team.members}
+            elif info.owner:
+                self.owner_ids = {info.owner.id}
+        except Exception:
+            log.warning("Could not read the bot's owner", exc_info=True)
+        if not (self.cfg.console_channel or self.cfg.chat_channel):
+            log.warning("No channels configured yet: use /%s setup in Discord", self.cfg.command_name)
+        for name, cid in (("console", self.cfg.console_channel), ("chat", self.cfg.chat_channel),
+                          ("shell", self.cfg.shell_channel)):
+            if cid and self.get_channel(cid) is None:
+                log.error("%s channel %s not found or the bot cannot see it", name, cid)
+
+    async def on_guild_join(self, guild):
+        await self.sync_guild(guild)
+
+    async def sync_guild(self, guild, only_if_missing=False):
+        """Add/update OUR commands in this guild without removing any other commands
+        (a bulk sync would delete the commands of another program using the same bot)."""
+        try:
+            if only_if_missing:
+                existing = await self.http.get_guild_commands(self.application_id, guild.id)
+                names = {c.get("name") for c in existing}
+                if all(c.name in names for c in self.tree.get_commands()):
+                    return
+            for command in self.tree.get_commands():
+                await self.http.upsert_guild_command(self.application_id, guild.id, command.to_dict(self.tree))
+            log.info("Slash commands (/%s ...) registered in %s", self.cfg.command_name, guild.name)
+        except Exception:
+            log.exception("Could not register slash commands in %s", guild.name)
+
+    async def command_watchdog(self):
+        """Register commands at start, then re-add them if something removed them."""
+        await self.wait_until_ready()
+        first = True
+        while not self.is_closed():
+            for guild in list(self.guilds):
+                await self.sync_guild(guild, only_if_missing=not first)
+            first = False
+            await asyncio.sleep(600)
+
+    # ---- permissions
+    def is_owner(self, user):
+        """Discord server owner or the bot's owner."""
+        if user.id in self.owner_ids:
+            return True
+        return isinstance(user, discord.Member) and user.guild.owner_id == user.id
+
+    def is_setup_admin(self, user):
+        return self.is_owner(user) or (isinstance(user, discord.Member) and user.guild_permissions.administrator)
+
+    def is_admin(self, member):
+        if self.is_setup_admin(member):
+            return True
+        if not isinstance(member, discord.Member):
+            return False
+        if self.cfg.admin_role:
+            return any(r.id == self.cfg.admin_role for r in member.roles)
+        return member.guild_permissions.manage_guild
+
+    def can_shell(self, user):
+        return self.is_owner(user) or user.id in self.cfg.shell_users
+
+    # ---- game -> discord
+    def on_game_line(self, line):
+        if not (self.exclude and self.exclude.search(line)):
+            if len(self.console_lines) >= self.MAX_BUFFER:
+                self.console_lines.popleft()
+                self.dropped += 1
+            self.console_lines.append(line)
+        if not self.cfg.chat_channel:
+            return
+        m = CHAT_RE.search(line)
+        if m:
+            if m.group("src") == "-non-player-" or m.group("eid") == "-1":
+                return  # server messages, including our own relayed Discord chat
+            if m.group("to").lower() != "global" and not self.cfg.relay_all_chat:
+                return
+            tag = "" if m.group("to").lower() == "global" else "*(%s)* " % m.group("to")
+            self.chat_events.append(("chat", "%s**%s**: %s" % (tag, esc(m.group("name")), esc(m.group("msg")))))
+            return
+        m = GMSG_RE.search(line)
+        if m:
+            self.chat_events.append(game_event(m.group("msg")))
+
+    async def on_telnet_state(self, up, reason):
+        if up:
+            self._creatures = None  # re-read the creature list after a (re)start
+        if up == self._announced:
+            return
+        if up and self.watch_active():
+            note = embed("\U0001F50C Console connected", "Connected to the server console.", BLURPLE)
+        elif not up and self.watch_active() and self._announced:
+            note = embed("\U0001F50C Console disconnected", "The server console closed (server stopping or restarting?).",
+                         SLATE, footer=reason)
+        elif up:
+            note = embed("\U0001F7E2 Server online", "Connected to the 7 Days to Die server console.", GREEN)
+        elif self._announced:
+            note = embed("\U0001F534 Server offline", "Lost connection to the server console.\nReconnecting automatically…",
+                         RED, footer=reason)
+        else:
+            note = embed("\U0001F534 Server not reachable", "Can't reach the server console. Retrying automatically…",
+                         RED, footer=reason)
+        self._announced = up
+        self.notes.append(note)
+        if self.cfg.shared_bot:
+            return
+        # run in the background: the telnet reader must not wait on this
+        asyncio.get_running_loop().create_task(self._safe_presence())
+
+    async def _safe_presence(self):
+        try:
+            await self.update_presence()
+        except Exception:
+            log.debug("presence update failed", exc_info=True)
+
+    def on_shell_text(self, text):
+        self.shell_buf = (self.shell_buf + text)[-200000:]
+        self.shell_last = time.monotonic()
+
+    def channel(self, cid, name):
+        if not cid:
+            return None
+        ch = self.get_channel(cid)
+        if ch is None and (name, cid) not in self._warned:
+            self._warned.add((name, cid))
+            log.error("Cannot find %s channel %s", name, cid)
+        return ch
+
+    async def flusher(self):
+        await self.wait_until_ready()
+        while not self.is_closed():
+            for part in (self.flush_console, self.flush_chat, self.flush_shell):
+                try:
+                    await part()
+                except Exception:
+                    log.exception("Failed to post to Discord")
+            await asyncio.sleep(1.5)
+
+    async def flush_console(self):
+        console = self.channel(self.cfg.console_channel, "console")
+        embeds = []
+        while self.notes:
+            embeds.append(self.notes.popleft())
+        if self.console_lines:
+            raw = list(self.console_lines)
+            self.console_lines.clear()
+            pretty = [pretty_console_line(l, self.cfg.console_colors) for l in raw]
+            chunks, cur, size, sev = [], [], 0, 0
+            for text, s in pretty:  # chunk while remembering the worst severity per chunk
+                if cur and size + len(text) + 1 > EMBED_TEXT_LIMIT - 20:
+                    chunks.append(("\n".join(cur), sev))
+                    cur, size, sev = [], 0, 0
+                cur.append(text)
+                size += len(text) + 1
+                sev = max(sev, s)
+            if cur:
+                chunks.append(("\n".join(cur), sev))
+            skipped = sum(c.count("\n") + 1 for c, _ in chunks[:-3]) + self.dropped
+            chunks = chunks[-3:]  # at most 3 big embeds per flush
+            self.dropped = 0
+            if skipped:
+                embeds.append(embed(None, "*… %d console lines skipped (too much output)*" % skipped, YELLOW))
+            lang = "ansi" if self.cfg.console_colors else ""
+            for text, s in chunks:
+                embeds.append(discord.Embed(description="```%s\n%s\n```" % (lang, text),
+                                            color=RED if s == 2 else ORANGE if s == 1 else DARK))
+        if console and embeds:
+            await send_embeds(console, embeds)
+
+    async def flush_chat(self):
+        if not self.chat_events:
+            return
+        events = list(self.chat_events)
+        self.chat_events.clear()
+        chat = self.channel(self.cfg.chat_channel, "chat")
+        if not chat:
+            return
+        embeds, kind, lines = [], None, []
+        for k, text in events[-60:]:  # group consecutive events of the same kind into one embed
+            if lines and (k != kind or sum(len(l) + 1 for l in lines) + len(text) > EMBED_TEXT_LIMIT):
+                embeds.append(discord.Embed(description="\n".join(lines), color=CHAT_KINDS[kind][1]))
+                lines = []
+            kind = k
+            lines.append(text)
+        if lines:
+            embeds.append(discord.Embed(description="\n".join(lines), color=CHAT_KINDS[kind][1]))
+        await send_embeds(chat, embeds)
+
+    async def flush_shell(self):
+        if not self.shell_buf:
+            return
+        buf = self.shell_buf
+        if "\n" in buf:
+            text, rest = buf.rsplit("\n", 1)
+        else:
+            text, rest = "", buf
+        # a half line is only posted once the command has been quiet for a moment (e.g. a prompt)
+        if rest and time.monotonic() - self.shell_last > 2:
+            text, rest = (text + "\n" + rest) if text else rest, ""
+        if not text:
+            return
+        self.shell_buf = rest
+        ch = self.channel(self.cfg.shell_channel, "shell")
+        if not ch:
+            return
+        # one embed per finished command: output + "exit code · folder" footer
+        embeds, cur = [], []
+
+        def close(code=None, cwd=None):
+            if not cur and code is None:
+                return
+            for part in chunk_lines(cur or ["(no output)"], EMBED_TEXT_LIMIT - 20)[-3:]:
+                e = discord.Embed(description="```\n%s\n```" % part,
+                                  color=SLATE if code is None else GREEN if code == "0" else RED)
+                embeds.append(e)
+            if code is not None:
+                embeds[-1].set_footer(text="%s exit %s  ·  %s" % ("✔" if code == "0" else "✖", code, cwd))
+            cur.clear()
+
+        for line in text.split("\n"):
+            if line.startswith(SHELL_MARK):
+                parts = line.split(" ", 2)
+                close(parts[1] if len(parts) > 1 else "?", parts[2] if len(parts) > 2 else "")
+            else:
+                cur.append(console_safe(line, 1000))
+        close()
+        await send_embeds(ch, embeds[-10:])
+
+    async def presence_loop(self):
+        await self.wait_until_ready()
+        while not self.is_closed():
+            try:
+                await self.update_presence()
+            except Exception:
+                log.debug("presence update failed", exc_info=True)
+            await asyncio.sleep(60)
+
+    async def update_presence(self):
+        if not self.is_ready():
+            return
+        if not self.telnet.connected:
+            await self.change_presence(status=discord.Status.dnd, activity=discord.Game("Server offline"))
+            return
+        total, _ = parse_players(await self.telnet.run_command("lp", quiet=True))
+        day, clock = parse_time(await self.telnet.run_command("gettime", quiet=True))
+        text = "%d online" % total + (" · Day %d %s" % (day, clock) if day else "")
+        await self.change_presence(status=discord.Status.online, activity=discord.Game(text))
+
+    # ---- game updates
+    def updates_configured(self):
+        c = self.cfg
+        return bool(c.update_cmd or (c.steamcmd and c.server_dir))
+
+    async def check_for_update(self):
+        """-> (installed, latest, branch); latest None = couldn't ask Steam"""
+        installed, branch = read_manifest(self.cfg.server_dir)
+        branch = self.cfg.steam_branch or branch
+        async with self.steam_lock:
+            latest = await latest_build(self.cfg, branch)
+        return installed, latest, branch
+
+    async def update_check_loop(self):
+        await self.wait_until_ready()
+        await asyncio.sleep(180)
+        while not self.is_closed():
+            hours = self.cfg.update_check_hours
+            if hours > 0 and self.cfg.steamcmd and self.cfg.server_dir and not self.updating:
+                try:
+                    installed, latest, branch = await self.check_for_update()
+                    if latest and installed and int(latest) > int(installed) and latest != self._notified_build:
+                        self._notified_build = latest
+                        ch = self.channel(self.cfg.console_channel, "console")
+                        if ch:
+                            await ch.send(embed=embed(
+                                "\U0001F195 Game update available",
+                                "A new version of 7 Days to Die is out (branch `%s`).\n"
+                                "Installed build **%s** → new build **%s**\n\n"
+                                "Run `/%s update` to install it." % (branch, installed, latest, self.cfg.command_name),
+                                TEAL))
+                except Exception:
+                    log.warning("Update check failed", exc_info=True)
+            await asyncio.sleep(max(hours, 0.5) * 3600)
+
+    async def game_version(self):
+        if not self.telnet.connected:
+            return None
+        for line in await self.telnet.run_command("version", quiet=True):
+            m = VERSION_RE.search(line)
+            if m:
+                return m.group(1)
+        return None
+
+    async def shut_down_for_update(self, warning, report):
+        """Warn players, save, stop the server. Returns an error text or None."""
+        players = [n for _, n in await self.online_players(max_age=0)]
+        if players and warning > 0:
+            steps = [s for s in (300, 120, 60, 30, 10) if s <= warning]
+            if warning not in steps:
+                steps.insert(0, warning)
+            for i, left in enumerate(steps):
+                txt = "%d minute(s)" % (left // 60) if left >= 60 else "%d seconds" % left
+                await report(embed("⏳ Updating soon", "Players online: %s\nWarning them: server update in **%s**." % (
+                    esc(", ".join(players)), txt), YELLOW))
+                try:
+                    await self.telnet.send('say "[ffaa00]Server update in %s. The server will restart, find a safe spot![-]"' % txt)
+                except Exception:
+                    pass
+                await asyncio.sleep(left - (steps[i + 1] if i + 1 < len(steps) else 0))
+        await report(embed("\U0001F4BE Saving and stopping the server…", None, YELLOW))
+        if self.telnet.connected:
+            try:
+                await self.telnet.run_command("saveworld", timeout=15)
+            except Exception:
+                pass
+        if self.cfg.stop_cmd:
+            await run_shell(self.cfg.stop_cmd)
+        elif self.telnet.connected:
+            try:
+                await self.telnet.send("shutdown")
+            except Exception:
+                pass
+        for _ in range(240):  # up to 4 minutes for the process to really exit
+            if not self.telnet.connected and not game_process_running():
+                return None
+            await asyncio.sleep(1)
+        return "The server didn't stop within 4 minutes, so I didn't touch the game files."
+
+    async def backup_before_update(self, report):
+        save = find_save_dir(self.cfg)
+        if not save or not self.world_lock.acquire():
+            return
+        try:
+            await report(embed("\U0001F4BE World backup before the update…", None, YELLOW))
+            await make_backup(self.cfg, save, "before-update")
+        except Exception:
+            log.warning("World backup before the update failed", exc_info=True)
+        finally:
+            self.world_lock.release()
+
+    def backup_server_config(self):
+        path = self.cfg.server_config_file
+        if not path or not os.path.isfile(path):
+            return None
+        folder = os.path.join(os.path.dirname(os.path.abspath(self.cfg.path)), "backups")
+        os.makedirs(folder, exist_ok=True)
+        dst = os.path.join(folder, "%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), os.path.basename(path)))
+        shutil.copy2(path, dst)
+        for old in sorted(os.listdir(folder))[:-15]:  # keep the last 15
+            try:
+                os.remove(os.path.join(folder, old))
+            except OSError:
+                pass
+        return dst
+
+    def restore_server_config(self, backup):
+        """Steam may replace serverconfig.xml with the default one: put the user's version back."""
+        path = self.cfg.server_config_file
+        if not backup:
+            return False
+        try:
+            with open(backup, "rb") as a:
+                mine = a.read()
+            try:
+                with open(path, "rb") as b:
+                    if b.read() == mine:
+                        return False
+            except OSError:
+                pass
+            with open(path, "wb") as b:
+                b.write(mine)
+            try:
+                pw = pwd.getpwnam(self.cfg.game_user)
+                os.chown(path, pw.pw_uid, pw.pw_gid)
+            except (KeyError, OSError):
+                pass
+            return True
+        except OSError:
+            log.exception("Could not restore %s", path)
+            return False
+
+    async def run_update(self, report, warning=60, force=False, by_text=""):
+        """The whole update. `report(embed)` shows progress (edits one Discord message)."""
+        c = self.cfg
+        was_running = self.telnet.connected or game_process_running()
+        old_version = await self.game_version()
+
+        # LinuxGSM (or another tool) knows how to update by itself
+        if c.update_cmd:
+            if was_running:
+                err = await self.shut_down_for_update(warning, report)
+                if err:
+                    return embed("⚠️ Update cancelled", err, RED, footer=by_text)
+            await report(embed("⬇ Updating…", "Running `%s`" % c.update_cmd, YELLOW))
+            rc, out = await run_shell(c.update_cmd, timeout=3600)
+            lines = out.splitlines()[-15:]
+            started = None
+            if was_running and c.start_cmd and not self.telnet.connected:
+                await run_shell(c.start_cmd)
+                started = "The server is starting again (1-3 minutes)."
+            return embed("✅ Update finished" if rc == 0 else "⚠️ Update failed",
+                         started, GREEN if rc == 0 else RED, output=lines, footer=by_text)
+
+        await report(embed("\U0001F50D Checking for updates…", "Asking Steam for the newest version.", BLURPLE))
+        installed, latest, branch = await self.check_for_update()
+        if latest and installed and latest == installed and not force:
+            return embed("✅ Already up to date", "Build **%s** (branch `%s`)%s\nNothing to do." % (
+                installed, branch, "\nVersion: **%s**" % old_version if old_version else ""), GREEN, footer=by_text)
+
+        if was_running:
+            err = await self.shut_down_for_update(warning, report)
+            if err:
+                return embed("⚠️ Update cancelled", err, RED, footer=by_text)
+
+        backup = self.backup_server_config()
+        await self.backup_before_update(report)
+        args = [c.steamcmd, "+force_install_dir", c.server_dir, "+login", "anonymous", "+app_update", APP_ID]
+        if branch and branch != "public":
+            args += ["-beta", branch]
+        if force:
+            args.append("validate")
+        args.append("+quit")
+
+        state = {"last": 0.0}
+        loop = asyncio.get_running_loop()
+
+        def on_line(line):
+            m = PROGRESS_RE.search(line)
+            if not m:
+                return
+            pct, done, total = float(m.group(2)), int(m.group(3)), int(m.group(4))
+            what = m.group(1).strip()
+            text = "`%s` %5.1f%%\n%s%s" % (progress_bar(pct), pct, what.capitalize(),
+                                          "  ·  %s / %s" % (human_size(done), human_size(total)) if total else "")
+            if time.monotonic() - state["last"] > 4:  # Discord rate limits: edit at most every 4 s
+                state["last"] = time.monotonic()
+                loop.create_task(report(embed("⬇ Downloading update…", text, BLURPLE,
+                                              footer="branch %s · this can take a while" % branch)))
+
+        await report(embed("⬇ Downloading update…", "Starting SteamCMD (the first run can take a minute)…", BLURPLE))
+        async with self.steam_lock:
+            rc, lines = await stream_process(as_game_user(c, args), on_line, timeout=3600)
+        ok = any("Success! App '%s'" % APP_ID in l for l in lines)
+        restored = self.restore_server_config(backup)
+        new_build, _ = read_manifest(c.server_dir)
+        if not ok:
+            hint = ""
+            joined = " ".join(lines).lower()
+            if "0x202" in joined or "disk" in joined:
+                hint = "\n\U0001F4A1 Probably not enough disk space in the container."
+            elif "0x6" in joined or "timeout" in joined or "network" in joined:
+                hint = "\n\U0001F4A1 Looks like a network problem. Try again in a few minutes."
+            if was_running and c.start_cmd:
+                await run_shell(c.start_cmd)
+                hint += "\nStarted the server again on the old version."
+            return embed("⚠️ Update failed", "SteamCMD didn't finish the update.%s" % hint, RED,
+                         output=lines[-12:], footer=by_text)
+
+        details = "Build **%s** → **%s** (branch `%s`)" % (installed or "?", new_build or latest or "?", branch)
+        if restored:
+            details += "\n\U0001F6E1 Steam replaced your server config. I put your own settings back."
+        if backup:
+            details += "\n\U0001F4BE Config backup: `%s`" % backup
+        if was_running:
+            if c.start_cmd:
+                await run_shell(c.start_cmd)
+                details += "\n\n▶ The server is starting again. It needs 1-3 minutes; the console channel says when it's online."
+            else:
+                details += "\n\n⚠️ Start the server yourself (starting from Discord isn't set up)."
+        chat = self.channel(c.chat_channel, "chat")
+        if chat:
+            try:
+                await chat.send(embed=embed("\U0001F195 Server updated", "The server was updated to the newest version "
+                                            "of 7 Days to Die%s." % (" and is starting again" if was_running else ""), TEAL))
+            except discord.HTTPException:
+                pass
+        return embed("✅ Update installed", details, GREEN, footer=by_text)
+
+    # ---- bot self-update
+    async def report_self_update(self):
+        """Runs at start: say whether a self-update worked, and tell self-update.sh we're up."""
+        if getattr(self, "_reported_self_update", False):
+            return
+        self._reported_self_update = True
+        try:
+            write_small(os.path.join(APP_DIR, ".ready"), BOT_VERSION)
+        except OSError:
+            log.warning("Could not write the .ready file", exc_info=True)
+        pending = read_small(os.path.join(UPD_DIR, "pending"))
+        if not pending:
+            return
+        version, _, cid = pending.partition(" ")
+        result = read_small(os.path.join(UPD_DIR, "result"))
+        if version == BOT_VERSION:
+            e = ok_embed("Bot updated to v%s" % BOT_VERSION, "The update was installed and the bot restarted. "
+                         "`/%s help` shows what's new in the commands." % self.cfg.command_name)
+        elif result.startswith("rolled-back"):
+            e = embed("⚠️ Bot update failed", "v%s did not start, so v%s was put back. Nothing else changed; "
+                      "I won't try v%s again automatically.\n```%s```" % (
+                          version, BOT_VERSION, version, result[:500]), RED)
+        else:
+            return      # update still running (installer restarted us); wait for the next start
+        for f in ("pending", "result"):
+            try:
+                os.remove(os.path.join(UPD_DIR, f))
+            except OSError:
+                pass
+        ch = self.get_channel(int(cid)) if cid.isdigit() else None
+        ch = ch or self.channel(self.cfg.console_channel, "console")
+        if ch:
+            try:
+                await ch.send(embed=e)
+            except discord.HTTPException:
+                log.warning("Could not post the update result", exc_info=True)
+
+    async def check_bot_update(self):
+        """-> (latest version or None, what changed)"""
+        base = self.cfg.update_url
+        latest = (await http_get(base + "/version.txt")).strip()
+        if not re.fullmatch(r"\d+(\.\d+)+", latest):
+            raise ValueError("version.txt doesn't contain a version number")
+        notes = ""
+        if version_tuple(latest) > version_tuple(BOT_VERSION):
+            try:
+                notes = changes_since(await http_get(base + "/CHANGELOG.md"), BOT_VERSION)
+            except Exception:
+                pass
+        return latest, notes
+
+    async def install_bot_update(self, version, channel_id=0, script=None):
+        """Download (or take) the new installer and run it outside this service (it restarts the bot)."""
+        if self.bot_updating:
+            raise RuntimeError("a bot update is already running")
+        self.bot_updating = True
+        try:
+            if script is None:
+                script = await http_get(self.cfg.update_url + "/install.sh", timeout=120)
+            if not script.startswith("#!") or ("__7DTD_" + "BOT_PY__") not in script \
+                    or ('BOT_VERSION = "%s"' % version) not in script:
+                raise RuntimeError("the downloaded installer looks incomplete; try again later")
+            os.makedirs(UPD_DIR, exist_ok=True)
+            path = os.path.join(UPD_DIR, "install.sh")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(script)
+            os.chmod(path, 0o700)
+            helper = os.path.join(APP_DIR, "self-update.sh")
+            if not os.path.exists(helper):
+                raise RuntimeError("self-update.sh is missing; run the installer once by hand")
+            write_small(os.path.join(UPD_DIR, "pending"), "%s %d" % (version, channel_id or 0))
+            try:
+                os.remove(os.path.join(UPD_DIR, "result"))
+            except OSError:
+                pass
+            args = ["/bin/bash", helper, path, version]
+            if shutil.which("systemd-run") and os.path.isdir("/run/systemd/system"):
+                # its own unit: restarting this service must not kill the update
+                args = ["systemd-run", "--quiet", "--collect", "--unit",
+                        "7dtd-discord-update-%d" % int(time.time())] + args
+            log.info("Installing bot update %s: %s", version, " ".join(args))
+            proc = await asyncio.create_subprocess_exec(
+                *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE, start_new_session=True)
+            if args[0] == "systemd-run":
+                _, err = await proc.communicate()
+                if proc.returncode:
+                    raise RuntimeError("systemd-run failed: %s" % err.decode(errors="replace").strip()[:300])
+        except Exception:
+            self.bot_updating = False
+            raise
+
+    async def bot_update_loop(self):
+        await self.wait_until_ready()
+        await asyncio.sleep(300)
+        while not self.is_closed():
+            hours = self.cfg.bot_update_check_hours
+            if hours > 0 and self.cfg.update_url and not self.bot_updating:
+                try:
+                    latest, notes = await self.check_bot_update()
+                    failed = read_small(os.path.join(UPD_DIR, "failed-version"))
+                    if version_tuple(latest) > version_tuple(BOT_VERSION) and latest != failed \
+                            and latest != self._notified_bot:
+                        self._notified_bot = latest
+                        ch = self.channel(self.cfg.console_channel, "console")
+                        auto = self.cfg.auto_update_bot and not self.updating
+                        if ch:
+                            await ch.send(embed=embed(
+                                "\U0001F916 Bot update v%s %s" % (latest, "— installing" if auto else "available"),
+                                "%s\n\n%s" % (notes or "*(no notes)*",
+                                              "The bot restarts in a moment." if auto else
+                                              "Run `/%s bot-update` to install it." % self.cfg.command_name),
+                                TEAL, footer="installed: v%s" % BOT_VERSION))
+                        if auto:
+                            await self.install_bot_update(latest, ch.id if ch else 0)
+                except Exception:
+                    log.warning("Bot update check failed", exc_info=True)
+            await asyncio.sleep(max(hours, 0.5) * 3600)
+
+    # ---- world: startup watch, backups, repair, info display
+    def world_init(self):
+        self.watch = StartupWatch(self.on_watch_event)
+        self.gamelog = GameLog(self.cfg)
+        self.stats = Stats(os.path.join(APP_DIR, "stats.json"))
+        self.world_lock = RepairLock()
+        self.repairing = False
+        self.backing_up = False
+        self.players_since_backup = True
+        self._auto_repair_at = 0.0
+        self._disk_warned_at = 0.0
+        self._stuck_alerted = None
+        self._lp_cache = []
+        self._game_time = (None, None)
+        self._version = None
+        self._version_at = 0.0
+
+    def watch_active(self):
+        return self.gamelog.path is not None
+
+    def ctl(self):
+        return GameControl(self.cfg, self.telnet)
+
+    def server_state(self):
+        if self.repairing:
+            return "repairing"
+        if self.updating:
+            return "updating"
+        if self.watch_active() and self.watch.state != "unknown":
+            return self.watch.state
+        return "ready" if self.telnet.connected else "offline"
+
+    async def post_console(self, e):
+        ch = self.channel(self.cfg.console_channel, "console")
+        if ch:
+            try:
+                return await ch.send(embed=e)
+            except discord.HTTPException:
+                log.warning("Could not post to the console channel", exc_info=True)
+        return None
+
+    async def log_loop(self):
+        await self.wait_until_ready()
+        loop = asyncio.get_running_loop()
+        started = time.time() - 5
+        while not self.is_closed():
+            try:
+                lines, replay = await loop.run_in_executor(None, self.gamelog.read_new)
+                live = not replay
+                for line in lines:
+                    m = LOGLINE_RE.match(line)
+                    if replay and m:
+                        live = ts_to_epoch(m.group(1)) >= started   # written after the bot started: news
+                    self.watch.feed(line, live=live)
+                if replay:
+                    log.info("Game log %s: server is %s", self.gamelog.path, self.watch.state)
+                    if not game_process_running():
+                        self.watch.state = "offline"
+                    elif self.watch.state == "stuck":
+                        info = {"why": "region", "files": list(self.watch.region_errors)} if self.watch.region_errors \
+                            else {"why": "kicks"}
+                        self.on_watch_event("stuck", info, True)
+            except Exception:
+                log.warning("Reading the game log failed", exc_info=True)
+            await asyncio.sleep(2)
+
+    def on_watch_event(self, kind, info, live):
+        if live and self.is_ready():
+            asyncio.get_running_loop().create_task(self.handle_watch_event(kind, info))
+
+    async def handle_watch_event(self, kind, info):
+        N = self.cfg.command_name
+        if kind == "starting":
+            self.notes.append(embed("\U0001F7E1 Server is starting…", "Loading the world. I'll tell you when players can join.",
+                                    YELLOW))
+        elif kind == "ready":
+            self.notes.append(embed("\U0001F7E2 Server is ready", "The world is loaded (took %s). Players can join." % ago(
+                info.get("took", 0)), GREEN))
+            chat = self.channel(self.cfg.chat_channel, "chat")
+            if chat and not self.repairing:
+                addr = self.cfg.server_address
+                port = xml_props(find_server_config(self.cfg)).get("ServerPort", "26900")
+                try:
+                    await chat.send(embed=embed("✅ The server is online!", "Come and play%s" % (
+                        ": `%s` port `%s`" % (addr, port) if addr else "."), GREEN))
+                except discord.HTTPException:
+                    pass
+            await self.refresh_info()
+        elif kind == "slow":
+            self.notes.append(embed("\U0001F7E1 Still starting…", "The server has been loading for %d minutes. That's normal "
+                                    "while a new world is being generated. Otherwise try `/%s diagnose`." % (
+                                        info["minutes"], N), YELLOW))
+        elif kind == "stuck":
+            key = (self.watch.runs, tuple(info.get("files", ())))
+            if self._stuck_alerted == key or self.repairing:
+                return
+            self._stuck_alerted = key
+            if info["why"] == "region":
+                text = ("The server got **stuck while loading the world** because of damaged world file(s):\n%s\n\n"
+                        "Until this is fixed, players are kicked with *\"Server is still initializing\"*." % "\n".join(
+                            "• `%s`" % os.path.basename(f) for f in info["files"]))
+            else:
+                text = ("The server started a while ago but is still turning players away with *\"Server is still "
+                        "initializing\"*, so it's stuck while loading.")
+            auto = self.cfg.auto_repair and info["why"] == "region" and not self.updating \
+                and time.time() - self._auto_repair_at > 3600
+            text += "\n\n" + ("\U0001F6E0 Trying to fix it automatically from the backups…" if auto else
+                              "Run `/%s repair` to fix it." % N)
+            await self.post_console(embed("\U0001F534 Server stuck while starting", text, RED))
+            await self.refresh_info()
+            if auto:
+                self._auto_repair_at = time.time()
+                msg = await self.post_console(embed("\U0001F6E0 Automatic repair…", None, ORANGE))
+
+                async def progress(t):
+                    if msg:
+                        try:
+                            await msg.edit(embed=embed("\U0001F6E0 Automatic repair…", t, ORANGE))
+                        except discord.HTTPException:
+                            pass
+                result = await self.run_repair(progress, only_restorable=True, by_text="automatic repair")
+                if msg:
+                    await msg.edit(embed=result)
+                else:
+                    await self.post_console(result)
+            elif self.cfg.anthropic_key and self.cfg.ai_auto_diagnose:
+                await self.post_console(await self.claude_embed())
+
+    async def run_repair(self, progress, allow_reset=False, only_restorable=False, by_text=""):
+        N = self.cfg.command_name
+        if self.updating:
+            return err_embed("A game update is running. Try again when it's done.", "Busy")
+        if not self.world_lock.acquire():
+            return err_embed("A repair, restore or backup is already running.", "Busy")
+        self.repairing = True
+        log.info("World repair started (%s)", by_text)
+        try:
+            async def pump():
+                await asyncio.sleep(0)      # log_loop feeds the watch
+            rep = await repair_world(self.cfg, self.ctl(), self.watch, pump, progress, allow_reset, only_restorable)
+        except Exception as ex:
+            log.exception("Repair failed")
+            rep = {"error": "Something went wrong: `%s`" % ex}
+        finally:
+            self.repairing = False
+            self.world_lock.release()
+        title, text, colour = repair_summary(rep, N)
+        if rep.get("result") == "needs_ok" and only_restorable:
+            title = "✋ Can't fix it automatically"
+        await self.refresh_info()
+        return embed(title, text, colour, footer=by_text or None)
+
+    async def run_restore(self, backup, progress, by_text=""):
+        if self.updating:
+            return err_embed("A game update is running. Try again when it's done.", "Busy")
+        if not self.world_lock.acquire():
+            return err_embed("A repair, restore or backup is already running.", "Busy")
+        self.repairing = True
+        try:
+            save = find_save_dir(self.cfg)
+            if not save:
+                return err_embed("Couldn't find the world's save folder. Set `SAVE_DIR=` in config.env.", "Restore failed")
+            was_running = game_process_running()
+            await progress("\U0001F6D1 Stopping the game server…")
+            if not await self.ctl().stop(save=self.watch.state == "ready"):
+                return err_embed("The game server didn't stop, so I didn't touch any files.", "Restore stopped")
+            await progress("\U0001F4BE Safety backup of the world as it is now…")
+            safety = await make_backup(self.cfg, save, "before-restore", prune=False)
+            await progress("\U0001F4E6 Putting back `%s`…" % backup["name"])
+            await restore_full(self.cfg, save, backup)
+            text = "The world is back to how it was **%s ago** (`%s`).\nSafety backup of the replaced world: `%s`" % (
+                ago(time.time() - backup["time"]), backup["name"], safety["name"])
+            if was_running and self.cfg.start_cmd:
+                await progress("▶ Starting the game server and watching it load…")
+                runs = self.watch.runs
+                await self.ctl().start()
+
+                async def pump():
+                    await asyncio.sleep(0)
+                result = await wait_for_start(self.watch, runs, pump)
+                text += "\n\n" + {"ready": "\U0001F7E2 **The server is up.**",
+                                  "stuck": "\U0001F534 The server got stuck while loading. Try `/%s repair`." % self.cfg.command_name,
+                                  }.get(result, "\U0001F7E1 The server is still loading; watch the console.")
+            return embed("✅ World restored", text, GREEN, footer=by_text or None)
+        except Exception as ex:
+            log.exception("Restore failed")
+            return embed("⚠️ Restore failed", "Something went wrong: `%s`" % ex, RED, footer=by_text or None)
+        finally:
+            self.repairing = False
+            self.world_lock.release()
+            await self.refresh_info()
+
+    async def run_backup(self, tag="", by_text=""):
+        save = find_save_dir(self.cfg)
+        if not save:
+            raise RuntimeError("Couldn't find the world's save folder. Set SAVE_DIR= in config.env.")
+        if not self.world_lock.acquire():
+            raise RuntimeError("a repair, restore or backup is already running")
+        self.backing_up = True
+        try:
+            if self.telnet.connected and self.watch.state in ("ready", "unknown"):
+                try:
+                    await self.telnet.run_command("saveworld", timeout=30, quiet=True)
+                    await asyncio.sleep(3)
+                except Exception:
+                    pass
+            b = await make_backup(self.cfg, save, tag)
+            self.players_since_backup = bool(self.stats.online)
+            self.last_backup_error = None
+        finally:
+            self.backing_up = False
+            self.world_lock.release()
+        log.info("World backup %s (%s)", b["name"], human_size(b["size"]))
+        asyncio.get_running_loop().create_task(self.publish_backup(b, by_text))
+        return b
+
+    async def publish_backup(self, b, by_text=""):
+        ch = self.channel(self.cfg.backup_channel, "backups")
+        if not ch:
+            return
+        n = len(list_backups(self.cfg))
+        text = "Size **%s** · %d backup(s) kept on the server" % (human_size(b["size"]), n)
+        if b["damaged"]:
+            text += "\n⚠️ Damaged files in this backup (not used for repairs): %s" % ", ".join(
+                "`%s`" % d for d in b["damaged"])
+        limit = getattr(getattr(ch, "guild", None), "filesize_limit", 10 * 1024 * 1024) or 10 * 1024 * 1024
+        part = max(limit - 512 * 1024, 1024 * 1024)
+        parts = -(-b["size"] // part)
+        upload = self.cfg.backup_upload and parts <= self.cfg.backup_upload_max_parts
+        if self.cfg.backup_upload and not upload:
+            text += ("\n\U0001F4E6 Too big to upload here (%d files of %s; the limit is %d). It's kept on the server."
+                     % (parts, human_size(part), self.cfg.backup_upload_max_parts))
+        elif upload and parts > 1:
+            text += "\n\U0001F4E6 Uploaded in %d parts. To use it: download all parts and join them (`cat %s.part* > %s`)." % (
+                parts, b["name"], b["name"])
+        try:
+            await ch.send(embed=embed("\U0001F4BE World backup", "`%s`\n%s" % (b["name"], text), TEAL,
+                                      footer=by_text or "automatic backup"))
+            if upload:
+                for i, data in split_file(b["path"], part):
+                    fname = b["name"] if parts == 1 else "%s.part%d" % (b["name"], i)
+                    await ch.send(file=discord.File(io.BytesIO(data), filename=fname))
+        except discord.HTTPException as ex:
+            log.warning("Backup upload failed: %s", ex)
+            try:
+                await ch.send(embed=err_embed("Uploading the backup failed (%s). It's still kept on the server." % ex,
+                                              "Upload failed"))
+            except discord.HTTPException:
+                pass
+
+    async def health_loop(self):
+        await self.wait_until_ready()
+        await asyncio.sleep(60)
+        while not self.is_closed():
+            try:
+                if self.watch_active() and self.watch.state in ("starting", "ready", "stuck") \
+                        and not game_process_running():
+                    self.watch.state = "offline"
+                self.watch.check_slow(self.cfg.startup_warn_minutes)
+                await self.check_disk()
+                await self.maybe_backup()
+            except Exception:
+                log.warning("Health check failed", exc_info=True)
+            await asyncio.sleep(60)
+
+    async def check_disk(self):
+        path = find_save_dir(self.cfg) or self.cfg.server_dir or "/"
+        try:
+            du = shutil.disk_usage(path)
+        except OSError:
+            return
+        used = 100.0 * (du.total - du.free) / du.total
+        if used >= self.cfg.disk_warn_percent and time.time() - self._disk_warned_at > 12 * 3600:
+            self._disk_warned_at = time.time()
+            await self.post_console(embed("\U0001F4BD Disk almost full", (
+                "The game's disk is **%.0f%%** full (%s free).\nA full disk can damage the world while it saves. "
+                "Make the container's disk bigger: Proxmox → the container → Resources → Root Disk → Volume Action → "
+                "Resize.") % (used, human_size(du.free)), ORANGE))
+
+    async def maybe_backup(self):
+        c = self.cfg
+        if c.backup_hours <= 0 or self.repairing or self.updating or self.backing_up:
+            return
+        if self.server_state() not in ("ready", "offline") or not find_save_dir(c):
+            return
+        plain = [b for b in list_backups(c) if not b["tag"]]
+        last = plain[0]["time"] if plain else 0
+        age = time.time() - last
+        if age < c.backup_hours * 3600:
+            return
+        if last and not self.players_since_backup and age < 24 * 3600:
+            return      # nobody played since the last one: nothing changed
+        try:
+            await self.run_backup(by_text="automatic backup")
+        except Exception as ex:
+            if str(ex) != self.last_backup_error:
+                self.last_backup_error = str(ex)
+                await self.post_console(err_embed("The automatic world backup failed: `%s`" % ex, "Backup failed"))
+
+    async def info_loop(self):
+        await self.wait_until_ready()
+        await asyncio.sleep(15)
+        while not self.is_closed():
+            try:
+                await self.poll_stats()
+                await self.refresh_info()
+            except Exception:
+                log.warning("Info display update failed", exc_info=True)
+            await asyncio.sleep(60)
+
+    async def poll_stats(self):
+        if not self.telnet.connected or self.server_state() != "ready":
+            self._lp_cache = []
+            return
+        self._lp_cache = await self.telnet.run_command("lp", quiet=True)
+        self._game_time = parse_time(await self.telnet.run_command("gettime", quiet=True))
+        if self.stats.update(self._lp_cache, self._game_time[0]):
+            self.players_since_backup = True
+        if time.time() - self._version_at > 1800:
+            self._version_at = time.time()
+            self._version = await self.game_version()
+
+    def build_info_embed(self):
+        c = self.cfg
+        props = xml_props(find_server_config(c))
+        state = self.server_state()
+        label, colour = {
+            "ready": ("\U0001F7E2 Online", GREEN), "starting": ("\U0001F7E1 Starting…", YELLOW),
+            "stuck": ("\U0001F534 Stuck while starting", RED), "offline": ("⚫ Offline", SLATE),
+            "repairing": ("\U0001F6E0 Being repaired", ORANGE), "updating": ("⬇ Updating", BLURPLE),
+        }.get(state, ("❔ Unknown", SLATE))
+        name = re.sub(r"\[[0-9a-fA-F]{6}\]|\[-\]", "", props.get("ServerName") or "7 Days to Die server")
+        desc = re.sub(r"\[[0-9a-fA-F]{6}\]|\[-\]", "", props.get("ServerDescription") or "")
+        e = discord.Embed(title="\U0001F9DF " + name[:240], description=esc(desc)[:500] or None, color=colour)
+        e.add_field(name="Status", value=label)
+        e.add_field(name="\U0001F310 Address", value="`%s`" % c.server_address if c.server_address else "*not set*")
+        e.add_field(name="\U0001F50C Port", value="`%s`" % props.get("ServerPort", "26900"))
+        if c.show_password:
+            pw = props.get("ServerPassword", "")
+            e.add_field(name="\U0001F511 Password", value="`%s`" % pw if pw else "none")
+        total, names = parse_players(self._lp_cache) if self._lp_cache else (0, [])
+        e.add_field(name="\U0001F465 Players", value="%d / %s%s" % (
+            total, props.get("ServerMaxPlayerCount", "?"), ("\n" + esc(", ".join(names))[:300]) if names else ""))
+        day, clock = self._game_time
+        if day and state == "ready":
+            freq = int(props.get("BloodMoonFrequency") or 7) or 7
+            left = (freq - day % freq) % freq
+            e.add_field(name="\U0001F4C5 Day %d · %s" % (day, clock),
+                        value="\U0001F315 Blood moon **tonight!**" if left == 0 else "\U0001F315 Blood moon in %d day%s" % (
+                            left, "" if left == 1 else "s"))
+        if state == "ready" and self.watch.ready_at:
+            e.add_field(name="⏱ Up for", value=ago(time.time() - self.watch.ready_at))
+        world = props.get("GameWorld")
+        if world:
+            e.add_field(name="\U0001F5FA World", value="%s%s" % (esc(world), " · difficulty %s" % props["GameDifficulty"]
+                                                                if props.get("GameDifficulty") else ""))
+        backups = list_backups(c)
+        if backups:
+            e.add_field(name="\U0001F4BE Last backup", value="%s ago" % ago(time.time() - backups[0]["time"]))
+        if self._version:
+            e.add_field(name="\U0001F3F7 Version", value=esc(self._version))
+        top = self.stats.top("zombies", 3)
+        if top:
+            medals = ["\U0001F947", "\U0001F948", "\U0001F949"]
+            e.add_field(name="\U0001F3C6 Top zombie slayers", inline=False, value="\n".join(
+                "%s **%s** · %d kills" % (medals[i], esc(p["name"]), p["zombies"]) for i, p in enumerate(top)))
+        facts = server_facts(props, self.stats)
+        if facts:
+            e.add_field(name="\U0001F4A1 Did you know?", inline=False, value=facts[int(time.time() // 300) % len(facts)])
+        e.set_footer(text="Updates every minute · bot v%s" % BOT_VERSION)
+        e.timestamp = discord.utils.utcnow()
+        return e
+
+    async def refresh_info(self):
+        c = self.cfg
+        if not c.info_channel:
+            return
+        ch = self.get_channel(c.info_channel)
+        if ch is None:
+            return
+        e = self.build_info_embed()
+        if c.info_message:
+            try:
+                await ch.get_partial_message(c.info_message).edit(embed=e)
+                return
+            except discord.NotFound:
+                pass
+            except discord.HTTPException:
+                log.warning("Could not update the info display", exc_info=True)
+                return
+        msg = await ch.send(embed=e)
+        c.info_message = msg.id
+        c.save("INFO_MESSAGE_ID", msg.id)
+
+    async def claude_embed(self, question=""):
+        report = await asyncio.get_running_loop().run_in_executor(
+            None, diagnosis_report, self.cfg, self.watch, self.telnet.connected)
+        if not self.cfg.anthropic_key:
+            return embed("\U0001FA7A Server check", "Add `ANTHROPIC_API_KEY` to the settings to also get Claude's "
+                         "explanation (see the guide).", BLURPLE, output=report.splitlines()[-25:])
+        title, text = await ask_claude(self.cfg, report, question)
+        return embed(title, text[:EMBED_TEXT_LIMIT], TEAL,
+                     footer="Claude can make mistakes · logs are sent without IPs, player IDs or passwords")
+
+    # ---- game info helpers
+    async def online_players(self, max_age=8):
+        if time.monotonic() - self._players_at < max_age:
+            return self._players
+        if not self.telnet.connected:
+            return []
+        self._players = parse_player_list(await self.telnet.run_command("lp", quiet=True))
+        self._players_at = time.monotonic()
+        return self._players
+
+    async def resolve_player(self, text):
+        """Name typed/picked in Discord -> (id-or-name to use in a console command, display name)"""
+        for pid, name in await self.online_players(max_age=0):
+            if name.lower() == text.lower() or pid == text:
+                return pid, name
+        return quote(text), text
+
+    async def creatures(self):
+        """{name: id-or-name} from the server's 'se' list, falling back to a built-in list."""
+        if self._creatures is None and self.telnet.connected:
+            found = {}
+            for line in await self.telnet.run_command("se", quiet=True):
+                m = ENTITY_RE.match(line)
+                if m and m.group(2).startswith(("zombie", "animal")):
+                    found[m.group(2)] = m.group(1)
+            self._creatures = found or {n: n for n in DEFAULT_CREATURES}
+        return self._creatures or {n: n for n in DEFAULT_CREATURES}
+
+    def cooldown(self, key, seconds):
+        """True if still cooling down; otherwise starts the cooldown."""
+        now = time.monotonic()
+        if now - self._cooldowns.get(key, 0) < seconds:
+            return True
+        self._cooldowns[key] = now
+        return False
+
+    # ---- discord -> game / shell
+    async def on_message(self, message):
+        if message.author.bot or message.webhook_id:
+            return
+        cid = message.channel.id
+        if cid == self.cfg.shell_channel:
+            await self.handle_shell_input(message)
+        elif cid == self.cfg.console_channel:
+            await self.handle_console_input(message)
+        elif cid == self.cfg.chat_channel:
+            await self.handle_chat_input(message)
+
+    async def handle_console_input(self, message):
+        if not self.is_admin(message.author):
+            await message.add_reaction("⛔")
+            return
+        commands = [l.strip() for l in message.content.splitlines() if l.strip()]
+        if not commands:
+            return
+        try:
+            for cmd in commands:
+                log.info("Console command from %s: %s", message.author, cmd)
+                await self.telnet.send(cmd)
+            await message.add_reaction("✅")
+        except (ConnectionError, OSError):
+            await message.add_reaction("❌")
+            await message.reply(embed=err_embed("The game server console is not connected right now.", "Server offline"))
+
+    async def handle_chat_input(self, message):
+        text = " ".join(message.clean_content.split())
+        if message.attachments:
+            text = (text + " [attachment]").strip()
+        if not text:
+            return
+        line = self.cfg.chat_format.replace("{name}", message.author.display_name).replace("{message}", text)
+        line = line.replace('"', "''")[:400]
+        try:
+            await self.telnet.send('say "%s"' % line)
+        except (ConnectionError, OSError):
+            await message.add_reaction("❌")
+
+    async def handle_shell_input(self, message):
+        if not self.can_shell(message.author):
+            await message.add_reaction("⛔")
+            return
+        text = message.content.strip()
+        m = re.match(r"^```[\w-]*\n?(.*?)\n?```$", text, re.S)
+        if m:
+            text = m.group(1)
+        if not text.strip():
+            return
+        word = text.strip().lower()
+        if word in ("^c", "!ctrlc", "!stop", "ctrl+c"):
+            n = self.shell.signal_running(signal.SIGINT)
+            await message.reply(embed=info_embed("⏹ Ctrl+C", "Stopped %d running process(es)." % n if n else "Nothing is running."))
+            return
+        if word == "!kill":
+            n = self.shell.signal_running(signal.SIGKILL)
+            await message.reply(embed=info_embed("☠ Kill", "Killed %d running process(es)." % n if n else "Nothing is running."))
+            return
+        if word == "!reset":
+            self.shell.reset()
+            await message.reply(embed=info_embed("\U0001F504 Shell reset", "Your next message starts a fresh shell."))
+            return
+        if word in ("!help", "help"):
+            await message.reply(embed=shell_help_embed())
+            return
+        log.info("Shell command from %s: %s", message.author, text)
+        await self.shell.run(text)
+        await message.add_reaction("✅")
+
+
+def shell_help_embed():
+    return info_embed("\U0001F5A5 Shell channel", (
+        "Every message here runs as a command on the server, as **%s**.\n\n"
+        "• `cd`, variables etc. are remembered between messages\n"
+        "• `^C` stops the running command · `!kill` force-kills it · `!reset` starts a new shell\n"
+        "• No full-screen programs (nano, top, htop). Use e.g. `top -bn1`, `tail -n 50 file`, "
+        "`apt-get install -y …`\n"
+        "• Each result shows **✔ exit 0** (success) or **✖ exit N** and the current folder"
+    ) % getpass.getuser())
+
+
+# --------------------------------------------------------------------------- slash commands
+
+
+def register_commands(bot):
+    group = app_commands.Group(name=bot.cfg.command_name, description="Manage the 7 Days to Die server")
+    setup = app_commands.Group(name="setup", description="Set up channels and permissions", parent=group)
+    backup = app_commands.Group(name="backup", description="World backups", parent=group)
+    bot.tree.add_command(group)
+    N = bot.cfg.command_name
+
+    # ---------------- shared helpers
+    async def require(inter, check, what="the admin role"):
+        if check(inter.user):
+            return True
+        await inter.response.send_message(embed=err_embed("You need %s to do that." % what, "No permission"),
+                                           ephemeral=True)
+        return False
+
+    async def require_admin(inter):
+        return await require(inter, bot.is_admin)
+
+    async def need_server(inter):
+        if bot.telnet.connected:
+            return True
+        await inter.followup.send(embed=err_embed(
+            "The server console is not reachable (is the server offline?).\nStart it with `/%s server start`." % N,
+            "Server offline"))
+        return False
+
+    async def player_autocomplete(inter, current):
+        try:
+            players = await asyncio.wait_for(bot.online_players(), 2.5)
+        except Exception:
+            players = []
+        cur = current.lower()
+        return [app_commands.Choice(name=n[:100], value=n[:100]) for _, n in players if cur in n.lower()][:25]
+
+    async def creature_autocomplete(inter, current):
+        try:
+            names = await asyncio.wait_for(bot.creatures(), 2.5)
+        except Exception:
+            names = {n: n for n in DEFAULT_CREATURES}
+        cur = current.lower()
+        return [app_commands.Choice(name=n, value=n) for n in sorted(names) if cur in n.lower()][:25]
+
+    async def banned_autocomplete(inter, current):
+        choices = []
+        try:
+            out = await asyncio.wait_for(bot.telnet.run_command("ban list", quiet=True), 2.5)
+            for line in out:
+                m = BAN_RE.search(line)
+                if m:
+                    label = "%s (%s)" % (m.group(2), m.group(1)) if m.group(2) else m.group(1)
+                    if current.lower() in label.lower():
+                        choices.append(app_commands.Choice(name=label[:100], value=m.group(1)))
+        except Exception:
+            pass
+        return choices[:25]
+
+    def by(inter):
+        return "by %s" % inter.user.display_name
+
+    # ---------------- help
+    @group.command(name="help", description="Show everything this bot can do")
+    async def help_cmd(inter: discord.Interaction):
+        u = inter.user
+        role = "server owner" if bot.is_owner(u) else "admin" if bot.is_admin(u) else "player"
+        e = discord.Embed(
+            title="\U0001F9DF 7 Days to Die bot",
+            description="Manage the server, chat with players and have some fun.\nYou are: **%s**" % role,
+            color=BLURPLE)
+        e.add_field(name="\U0001F4CA Info", inline=False, value=(
+            "`/%s status` · server status, game time, next blood moon, players\n"
+            "`/%s players` · who's online\n"
+            "`/%s info` · address, password, players and stats\n"
+            "`/%s help` · this message" % (N, N, N, N)))
+        e.add_field(name="\U0001F3AE Fun", inline=False, value=(
+            "`/%s slap <player>` · slap someone in game chat *(everyone)*\n"
+            "`/%s spawn <player> <creature> <amount>` · send visitors (try 10 chickens) \U0001F512\n"
+            "`/%s horde` · send a wandering horde \U0001F512\n"
+            "`/%s airdrop` · drop a supply crate \U0001F512\n"
+            "`/%s time morning|night` · skip ahead in time \U0001F512" % (N, N, N, N, N)))
+        e.add_field(name="\U0001F6E1 Admin", inline=False, value=(
+            "`/%s server start|stop|restart` · control the game server \U0001F512\n"
+            "`/%s update` · update the game to the newest version \U0001F512\n"
+            "`/%s kick` · `/%s ban` · `/%s unban` · manage players \U0001F512\n"
+            "`/%s announce <message>` · big message in game \U0001F512\n"
+            "`/%s cmd <command>` · run any console command and see the result \U0001F512" % (N, N, N, N, N, N, N)))
+        e.add_field(name="\U0001F6E0 Fix & backups", inline=False, value=(
+            "`/%s repair` · server stuck while starting? Repairs damaged world files \U0001F512\n"
+            "`/%s diagnose` · check the server and let Claude explain what's wrong \U0001F512\n"
+            "`/%s backup now|list` · world backups \U0001F512\n"
+            "`/%s backup restore` · put a whole backup back \U0001F451" % (N, N, N, N)))
+        e.add_field(name="⚙ Setup", inline=False, value=(
+            "`/%s setup console|chat|shell` · pick channels \U0001F451\n"
+            "`/%s setup admin-role` · who counts as admin \U0001F451\n"
+            "`/%s setup shell-user` · who may use the shell \U0001F451\n"
+            "`/%s setup backups` · channel for world backups \U0001F451\n"
+            "`/%s setup info` · live info display (address, password, stats) \U0001F451\n"
+            "`/%s setup show` · current settings\n"
+            "`/%s bot-update` · update this bot to its newest version \U0001F451" % (N, N, N, N, N, N, N)))
+
+        def ch(cid):
+            return "<#%d>" % cid if cid else "*not set*"
+        e.add_field(name="\U0001F4E1 Channels", inline=False, value=(
+            "%s **console** · live server log; admins type console commands here\n"
+            "%s **chat** · talk with players in game\n"
+            "%s **shell** · a shell on the server (owner only)" % (
+                ch(bot.cfg.console_channel), ch(bot.cfg.chat_channel), ch(bot.cfg.shell_channel))))
+        e.set_footer(text="\U0001F512 = admins only   \U0001F451 = Discord admins / owner   ·   bot v%s" % BOT_VERSION)
+        await inter.response.send_message(embed=e, ephemeral=True)
+
+    # ---------------- info
+    @group.command(name="status", description="Server status, in-game time and players online")
+    async def status(inter: discord.Interaction):
+        await inter.response.defer()
+        if not await need_server(inter):
+            return
+        total, names = parse_players(await bot.telnet.run_command("lp", quiet=True))
+        day, clock = parse_time(await bot.telnet.run_command("gettime", quiet=True))
+        e = discord.Embed(title="\U0001F9DF 7 Days to Die server", color=GREEN)
+        e.add_field(name="Status", value="\U0001F7E2 Online")
+        e.add_field(name="Game time", value="\U0001F552 Day %s, %s" % (day, clock) if day else "unknown")
+        if day:
+            e.add_field(name="Blood moon", value="\U0001F315 **TONIGHT!**" if day % 7 == 0
+                        else "in %d day(s)" % (7 - day % 7))
+        version = await bot.game_version()
+        if version:
+            e.add_field(name="Version", value=esc(version))
+        e.add_field(name="Players (%d)" % total, value=esc(", ".join(names)) or "nobody online", inline=False)
+        e.set_footer(text="Blood moon assumes the default: every 7 days")
+        await inter.followup.send(embed=e)
+
+    @group.command(name="players", description="List the players that are online")
+    async def players(inter: discord.Interaction):
+        await inter.response.defer()
+        if not await need_server(inter):
+            return
+        total, names = parse_players(await bot.telnet.run_command("lp", quiet=True))
+        body = "\n".join("• " + esc(n) for n in names) or "Nobody is online right now."
+        await inter.followup.send(embed=info_embed("\U0001F465 %d player(s) online" % total, body))
+
+    # ---------------- admin
+    @group.command(name="cmd", description="Run a server console command and show its output (admin)")
+    @app_commands.describe(command="e.g. saveworld, help, admin add <id> 0")
+    async def cmd(inter: discord.Interaction, command: str):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        if not await need_server(inter):
+            return
+        out = await bot.telnet.run_command(command, timeout=6)
+        await inter.followup.send(embed=embed("\U0001F4BB %s" % command[:200], None, DARK, output=out, footer=by(inter)))
+
+    @group.command(name="kick", description="Kick a player from the server (admin)")
+    @app_commands.describe(player="Player to kick", reason="Shown to the player")
+    @app_commands.autocomplete(player=player_autocomplete)
+    async def kick(inter: discord.Interaction, player: str, reason: Optional[str] = None):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        if not await need_server(inter):
+            return
+        target, name = await bot.resolve_player(player)
+        reason = reason or "Kicked by %s" % inter.user.display_name
+        out = await bot.telnet.run_command("kick %s %s" % (target, quote(reason)), timeout=4)
+        await inter.followup.send(embed=embed("\U0001F462 Kicked %s" % name, "**Reason:** %s" % esc(reason), ORANGE,
+                                              output=out, footer=by(inter)))
+
+    @group.command(name="ban", description="Ban a player (admin)")
+    @app_commands.describe(player="Player to ban (must be online, or a platform id like EOS_...)")
+    @app_commands.autocomplete(player=player_autocomplete)
+    @app_commands.choices(duration=[
+        app_commands.Choice(name="1 hour", value="1 hours"),
+        app_commands.Choice(name="1 day", value="1 days"),
+        app_commands.Choice(name="1 week", value="1 weeks"),
+        app_commands.Choice(name="forever", value="100 years"),
+    ])
+    async def ban(inter: discord.Interaction, player: str, duration: app_commands.Choice[str],
+                  reason: Optional[str] = None):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        if not await need_server(inter):
+            return
+        target, name = await bot.resolve_player(player)
+        reason = reason or "Banned by %s" % inter.user.display_name
+        out = await bot.telnet.run_command("ban add %s %s %s" % (target, duration.value, quote(reason)), timeout=4)
+        await inter.followup.send(embed=embed(
+            "\U0001F528 Banned %s" % name, "**Duration:** %s\n**Reason:** %s" % (duration.name, esc(reason)), RED,
+            output=out, footer=by(inter)))
+
+    @group.command(name="unban", description="Remove a ban (admin)")
+    @app_commands.describe(player="Pick from the ban list")
+    @app_commands.autocomplete(player=banned_autocomplete)
+    async def unban(inter: discord.Interaction, player: str):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        if not await need_server(inter):
+            return
+        out = await bot.telnet.run_command("ban remove %s" % player.split()[0], timeout=4)
+        await inter.followup.send(embed=embed("\U0001F54A Unbanned %s" % player, None, GREEN, output=out, footer=by(inter)))
+
+    @group.command(name="announce", description="Big coloured announcement in game (admin)")
+    async def announce(inter: discord.Interaction, message: str):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        if not await need_server(inter):
+            return
+        await bot.telnet.send('say "[ff3333]❗ %s[-]"' % message.replace('"', "''")[:300])
+        await inter.followup.send(embed=embed("\U0001F4E3 Announced in game", esc(message), ORANGE, footer=by(inter)))
+
+    @group.command(name="server", description="Start, stop or restart the game server (admin)")
+    @app_commands.choices(action=[
+        app_commands.Choice(name="start", value="start"),
+        app_commands.Choice(name="stop", value="stop"),
+        app_commands.Choice(name="restart", value="restart"),
+    ])
+    async def server(inter: discord.Interaction, action: app_commands.Choice[str]):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        a = action.value
+        cfg = bot.cfg
+        log.info("/server %s by %s", a, inter.user)
+        not_set_up = err_embed("Starting the server from Discord isn't set up yet.\n"
+                               "Re-run the installer and say **yes** to creating the game service.", "Not set up")
+
+        async def warn_players(text):
+            if bot.telnet.connected:
+                try:
+                    await bot.telnet.send('say "[ff4444]%s[-]"' % text)
+                    await asyncio.sleep(5)
+                except Exception:
+                    pass
+
+        async def stop():
+            await warn_players("Server is going down in 5 seconds (requested from Discord)")
+            if cfg.stop_cmd:
+                return await run_shell(cfg.stop_cmd)
+            if not bot.telnet.connected:
+                return 1, "The server isn't running (console not reachable)."
+            await bot.telnet.send("shutdown")
+            for _ in range(180):  # wait until it is really down
+                if not bot.telnet.connected:
+                    break
+                await asyncio.sleep(1)
+            return 0, ""
+
+        if bot.updating:
+            await inter.followup.send(embed=err_embed("An update is running right now. The server starts again by itself when it's done.", "Busy updating"))
+            return
+        titles = {"start": "▶ Starting server…", "stop": "⏹ Stopping server…", "restart": "\U0001F504 Restarting server…"}
+        if a in ("start", "restart") and not (cfg.start_cmd or (a == "restart" and cfg.restart_cmd)):
+            await inter.followup.send(embed=not_set_up)
+            return
+        if a == "start" and bot.telnet.connected:
+            await inter.followup.send(embed=ok_embed("Already running", "The server is already online."))
+            return
+        msg = await inter.followup.send(embed=embed(titles[a], "Players get a 5 second warning." if a != "start" else
+                                                    "This takes a moment…", YELLOW, footer=by(inter)), wait=True)
+        if a == "start":
+            rc, out = await run_shell(cfg.start_cmd)
+        elif a == "stop":
+            rc, out = await stop()
+        elif cfg.restart_cmd:
+            await warn_players("Server is restarting in 5 seconds (requested from Discord)")
+            rc, out = await run_shell(cfg.restart_cmd)
+        else:
+            rc, out = await stop()
+            await asyncio.sleep(10)
+            rc2, out2 = await run_shell(cfg.start_cmd)
+            rc, out = rc or rc2, (out + "\n" + out2).strip()
+        lines = [l for l in out.splitlines() if l.strip()] if out else None
+        if rc == 0:
+            done = {"start": ("\U0001F7E2 Server is starting", "It needs 1-3 minutes to load. The console channel says when it's online."),
+                    "stop": ("\U0001F534 Server stopped", "The world was saved."),
+                    "restart": ("\U0001F504 Server restarting", "Back online in 1-3 minutes.")}[a]
+            e = embed(done[0], done[1], GREEN, output=lines, footer=by(inter))
+        else:
+            e = embed("⚠️ %s failed" % a.capitalize(), None, RED, output=lines or ["exit code %s" % rc], footer=by(inter))
+        await msg.edit(embed=e)
+
+    @group.command(name="update", description="Update the game server to the newest version of 7 Days to Die (admin)")
+    @app_commands.describe(check_only="Only check whether there is an update", warning="Warn online players first",
+                           force="Also verify every game file (slower, fixes broken installs)")
+    @app_commands.choices(warning=[
+        app_commands.Choice(name="1 minute (default)", value=60),
+        app_commands.Choice(name="5 minutes", value=300),
+        app_commands.Choice(name="no warning", value=0),
+    ])
+    async def update(inter: discord.Interaction, check_only: bool = False,
+                     warning: Optional[app_commands.Choice[int]] = None, force: bool = False):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        if not bot.updates_configured():
+            await inter.followup.send(embed=err_embed(
+                "Updating from Discord isn't set up yet.\nRe-run the installer: it finds (or installs) SteamCMD "
+                "and sets this up.", "Not set up"))
+            return
+        if bot.updating:
+            await inter.followup.send(embed=err_embed("An update is already running.", "Busy"))
+            return
+        if check_only:
+            if bot.cfg.update_cmd and not bot.cfg.steamcmd:
+                await inter.followup.send(embed=info_embed("\U0001F50D Update check", "Your server is updated with `%s`; "
+                                                           "run `/%s update` to update it." % (bot.cfg.update_cmd, N)))
+                return
+            installed, latest, branch = await bot.check_for_update()
+            version = await bot.game_version()
+            if not latest:
+                e = err_embed("Couldn't ask Steam for the newest version. Try again later.", "Check failed")
+            elif installed and latest == installed:
+                e = ok_embed("Up to date", "Build **%s** (branch `%s`)%s" % (
+                    installed, branch, "\nVersion: **%s**" % version if version else ""))
+            else:
+                e = embed("\U0001F195 Update available", "Installed build **%s** → new build **%s** (branch `%s`)%s\n\n"
+                          "Run `/%s update` to install it." % (
+                              installed or "?", latest, branch,
+                              "\nCurrent version: **%s**" % version if version else "", N), TEAL)
+            await inter.followup.send(embed=e)
+            return
+
+        msg = await inter.followup.send(embed=embed("\U0001F504 Update starting…", None, BLURPLE, footer=by(inter)), wait=True)
+
+        async def report(e):
+            try:
+                await msg.edit(embed=e)
+            except discord.HTTPException:
+                pass
+
+        bot.updating = True
+        log.info("Game update started by %s", inter.user)
+        try:
+            result = await bot.run_update(report, warning.value if warning else 60, force, by(inter))
+        except Exception as ex:
+            log.exception("Update failed")
+            result = embed("⚠️ Update failed", "Something went wrong: `%s`" % ex, RED, footer=by(inter))
+        finally:
+            bot.updating = False
+        await report(result)
+
+    @group.command(name="bot-update", description="Update this bot to its newest version (server owner)")
+    @app_commands.describe(check_only="Only check, don't install",
+                           file="Optional: a new install.sh to install (instead of downloading it)")
+    async def bot_update(inter: discord.Interaction, check_only: bool = False,
+                         file: Optional[discord.Attachment] = None):
+        if not await require(inter, bot.is_owner, "to be the server owner"):
+            return
+        if bot.bot_updating:
+            await inter.response.send_message(embed=err_embed("A bot update is already running.", "Busy"), ephemeral=True)
+            return
+        if file is not None:
+            await inter.response.defer()
+            try:
+                script = (await file.read()).decode("utf-8")
+            except (discord.HTTPException, UnicodeDecodeError):
+                await inter.followup.send(embed=err_embed("Couldn't read that file.", "Update failed"))
+                return
+            m = re.search(r'^BOT_VERSION = "([\d.]+)"', script, re.M)
+            if not m:
+                await inter.followup.send(embed=err_embed("That doesn't look like this bot's `install.sh`.", "Wrong file"))
+                return
+            version = m.group(1)
+            if version_tuple(version) <= version_tuple(BOT_VERSION):
+                await inter.followup.send(embed=err_embed("That file is v%s and this bot is already v%s." % (
+                    version, BOT_VERSION), "Not newer"))
+                return
+            try:
+                await bot.install_bot_update(version, inter.channel_id or 0, script=script)
+            except Exception as ex:
+                log.exception("Bot update failed to start")
+                await inter.followup.send(embed=err_embed("The update didn't start: `%s`" % ex, "Update failed"))
+                return
+            await inter.followup.send(embed=embed(
+                "\U0001F504 Updating the bot: v%s → v%s" % (BOT_VERSION, version),
+                "Installing the file you uploaded. The bot restarts in about a minute and posts here when it's back. "
+                "If the new version doesn't start, the old one is put back automatically.", BLURPLE, footer=by(inter)))
+            return
+        if not bot.cfg.update_url:
+            await inter.response.send_message(embed=err_embed(
+                "No update address is set (`UPDATE_URL` in config.env).\n"
+                "You can also upload a new `install.sh` with the `file` option.", "Not set up"), ephemeral=True)
+            return
+        await inter.response.defer()
+        try:
+            latest, notes = await bot.check_bot_update()
+        except Exception as ex:
+            await inter.followup.send(embed=err_embed("Couldn't check for updates: `%s`" % ex, "Check failed"))
+            return
+        if version_tuple(latest) <= version_tuple(BOT_VERSION):
+            await inter.followup.send(embed=ok_embed("Bot is up to date", "Version **v%s**" % BOT_VERSION))
+            return
+        if check_only:
+            await inter.followup.send(embed=embed("\U0001F916 Bot update available", "v%s → **v%s**\n\n%s\n\n"
+                                                  "Run `/%s bot-update` to install it." % (
+                                                      BOT_VERSION, latest, notes or "*(no notes)*", N), TEAL))
+            return
+        if bot.updating:
+            await inter.followup.send(embed=err_embed("The game is being updated; try again when that's done.", "Busy"))
+            return
+        try:
+            await bot.install_bot_update(latest, inter.channel_id or 0)
+        except Exception as ex:
+            log.exception("Bot update failed to start")
+            await inter.followup.send(embed=err_embed("The update didn't start: `%s`" % ex, "Update failed"))
+            return
+        await inter.followup.send(embed=embed(
+            "\U0001F504 Updating the bot: v%s → v%s" % (BOT_VERSION, latest),
+            "%s\n\nThe bot restarts in about a minute and posts here when it's back. "
+            "If the new version doesn't start, the old one is put back automatically." % (notes or ""),
+            BLURPLE, footer=by(inter)))
+
+    # ---------------- world: repair, diagnose, backups, info
+    @group.command(name="repair", description="Fix a server that's stuck while starting: repairs damaged world files (admin)")
+    @app_commands.describe(allow_reset="Also reset map areas that have no good backup (anything built there is lost)")
+    async def repair(inter: discord.Interaction, allow_reset: bool = False):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        msg = await inter.followup.send(embed=embed("\U0001F6E0 Repair starting…", "Checking the world files…", ORANGE,
+                                                    footer=by(inter)), wait=True)
+
+        async def progress(text):
+            try:
+                await msg.edit(embed=embed("\U0001F6E0 Repairing the world…", text, ORANGE, footer=by(inter)))
+            except discord.HTTPException:
+                pass
+        await msg.edit(embed=await bot.run_repair(progress, allow_reset=allow_reset, by_text=by(inter)))
+
+    @group.command(name="diagnose", description="Check the server and let Claude explain what's wrong (admin)")
+    @app_commands.describe(question="Optional: what you want to know, e.g. 'why can't people join?'")
+    async def diagnose(inter: discord.Interaction, question: Optional[str] = None):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        e = await bot.claude_embed(question or "")
+        e.set_author(name="asked by %s" % inter.user.display_name)
+        await inter.followup.send(embed=e)
+
+    @group.command(name="info", description="Server address, password, players and stats")
+    async def info_cmd(inter: discord.Interaction):
+        await inter.response.send_message(embed=bot.build_info_embed(), ephemeral=True)
+
+    async def backup_autocomplete(inter, current):
+        out = []
+        for b in list_backups(bot.cfg):
+            label = "%s · %s ago · %s%s" % (b["name"][6:21], ago(time.time() - b["time"]), human_size(b["size"]),
+                                            " · " + b["tag"] if b["tag"] else "")
+            if current.lower() in label.lower():
+                out.append(app_commands.Choice(name=label[:100], value=b["name"]))
+        return out[:25]
+
+    @backup.command(name="now", description="Make a world backup right now (admin)")
+    async def backup_now(inter: discord.Interaction):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        try:
+            b = await bot.run_backup(by_text=by(inter))
+        except Exception as ex:
+            await inter.followup.send(embed=err_embed("Backup failed: `%s`" % ex, "Backup failed"))
+            return
+        text = "`%s` · %s" % (b["name"], human_size(b["size"]))
+        if b["damaged"]:
+            text += "\n⚠️ It contains damaged files: %s. Run `/%s repair`." % (", ".join("`%s`" % d for d in b["damaged"]), N)
+        await inter.followup.send(embed=ok_embed("World backup made", text, footer=by(inter)))
+
+    @backup.command(name="list", description="Show the world backups kept on the server (admin)")
+    async def backup_list(inter: discord.Interaction):
+        if not await require_admin(inter):
+            return
+        items = list_backups(bot.cfg)
+        if not items:
+            await inter.response.send_message(embed=info_embed("\U0001F4BE World backups", "No backups yet. Make one with "
+                                                               "`/%s backup now`." % N), ephemeral=True)
+            return
+        rows = ["`%s` · %s ago · %s%s%s" % (b["name"][6:21], ago(time.time() - b["time"]), human_size(b["size"]),
+                                           " · *%s*" % b["tag"] if b["tag"] else "",
+                                           " · ⚠️ damaged: %s" % ", ".join(b["damaged"]) if b["damaged"] else "")
+                for b in items[:20]]
+        total = sum(b["size"] for b in items)
+        await inter.response.send_message(embed=info_embed(
+            "\U0001F4BE World backups (%d, %s)" % (len(items), human_size(total)), "\n".join(rows),
+            footer="Folder: %s · every %sh, newest %d kept + one per day for a week" % (
+                backup_folder(bot.cfg), bot.cfg.backup_hours, bot.cfg.backup_keep)), ephemeral=True)
+
+    @backup.command(name="restore", description="Put a whole world backup back (server owner)")
+    @app_commands.describe(backup="Which backup (newest first)")
+    @app_commands.autocomplete(backup=backup_autocomplete)
+    async def backup_restore(inter: discord.Interaction, backup: str):
+        if not await require(inter, bot.is_owner, "to be the server owner"):
+            return
+        b = next((x for x in list_backups(bot.cfg) if x["name"] == backup), None)
+        if not b:
+            await inter.response.send_message(embed=err_embed("No backup called `%s`." % backup), ephemeral=True)
+            return
+        await inter.response.defer()
+        msg = await inter.followup.send(embed=embed("\U0001F4E6 Restoring…", None, ORANGE, footer=by(inter)), wait=True)
+
+        async def progress(text):
+            try:
+                await msg.edit(embed=embed("\U0001F4E6 Restoring the world…", text, ORANGE, footer=by(inter)))
+            except discord.HTTPException:
+                pass
+        await msg.edit(embed=await bot.run_restore(b, progress, by(inter)))
+
+    # ---------------- fun
+    @group.command(name="slap", description="Slap a player in game chat with something random")
+    @app_commands.autocomplete(player=player_autocomplete)
+    async def slap(inter: discord.Interaction, player: str):
+        if bot.cooldown(("slap", inter.user.id), 30) and not bot.is_admin(inter.user):
+            await inter.response.send_message(embed=err_embed("Your arm is tired. Try again in a few seconds.", "Cooldown"),
+                                              ephemeral=True)
+            return
+        await inter.response.defer()
+        if not await need_server(inter):
+            return
+        thing = random.choice(SLAP_OBJECTS)
+        text = "%s slaps %s around a bit with %s!" % (inter.user.display_name, player, thing)
+        await bot.telnet.send('say "[ffaa00]%s[-]"' % text.replace('"', "''")[:300])
+        await inter.followup.send(embed=embed("\U0001F44B *slap!*", esc(text), ORANGE))
+
+    @group.command(name="spawn", description="Spawn creatures next to a player (admin). Try 10 chickens!")
+    @app_commands.describe(player="Who gets the visitors", creature="What to spawn", amount="1-20")
+    @app_commands.autocomplete(player=player_autocomplete, creature=creature_autocomplete)
+    async def spawn(inter: discord.Interaction, player: str, creature: str,
+                    amount: app_commands.Range[int, 1, 20] = 1):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        if not await need_server(inter):
+            return
+        target, name = await bot.resolve_player(player)
+        what = (await bot.creatures()).get(creature, creature)
+        out = []
+        for _ in range(amount):
+            out = await bot.telnet.run_command("se %s %s" % (target, what), timeout=2, quiet=True)
+            await asyncio.sleep(0.2)
+        await bot.telnet.send('say "[ffaa00]%s sent %d x %s to %s![-]"' % (
+            inter.user.display_name.replace('"', ""), amount, creature, name.replace('"', "")))
+        icon = "\U0001F414" if "chicken" in creature.lower() else "\U0001F9DF" if "zombie" in creature.lower() else "\U0001F43E"
+        await inter.followup.send(embed=embed("%s %d × %s sent to %s" % (icon, amount, creature, name), None, ORANGE,
+                                              output=out, footer=by(inter)))
+
+    @group.command(name="horde", description="Send a wandering horde (admin)")
+    async def horde(inter: discord.Interaction):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        if not await need_server(inter):
+            return
+        out = await bot.telnet.run_command("spawnwanderinghorde", timeout=4)
+        await bot.telnet.send('say "[ff3333]A wandering horde is coming... good luck![-]"')
+        await inter.followup.send(embed=embed("\U0001F9DF Horde incoming!", "Good luck out there.", RED,
+                                              output=out, footer=by(inter)))
+
+    @group.command(name="airdrop", description="Drop a supply crate (admin)")
+    async def airdrop(inter: discord.Interaction):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        if not await need_server(inter):
+            return
+        out = await bot.telnet.run_command("spawnairdrop", timeout=4)
+        await bot.telnet.send('say "[33ff33]Supply plane incoming! Look up![-]"')
+        await inter.followup.send(embed=embed("\U0001FA82 Airdrop on its way!", "Look up!", GREEN,
+                                              output=out, footer=by(inter)))
+
+    @group.command(name="time", description="Skip ahead to morning or night (admin)")
+    @app_commands.choices(to=[
+        app_commands.Choice(name="morning (07:00)", value="morning"),
+        app_commands.Choice(name="night (22:00)", value="night"),
+    ])
+    async def settime(inter: discord.Interaction, to: app_commands.Choice[str]):
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        if not await need_server(inter):
+            return
+        day, clock = parse_time(await bot.telnet.run_command("gettime", quiet=True))
+        if not day:
+            await inter.followup.send(embed=err_embed("Couldn't read the game time.", "Hmm"))
+            return
+        hour = int(clock.split(":")[0])
+        if to.value == "morning":  # only ever move forward in time
+            new_day = day if hour < 7 else day + 1
+            new_hour = 7
+        else:
+            if hour >= 22 or hour < 4:
+                await inter.followup.send(embed=info_embed("\U0001F319 It's already night", "Day %d, %s" % (day, clock)))
+                return
+            new_day, new_hour = day, 22
+        out = await bot.telnet.run_command("settime %d %d 0" % (new_day, new_hour), timeout=3)
+        await bot.telnet.send('say "[ffaa00]%s skipped time to %s![-]"' % (inter.user.display_name.replace('"', ""), to.value))
+        icon = "\U0001F305" if to.value == "morning" else "\U0001F319"
+        await inter.followup.send(embed=embed("%s Skipped to %s" % (icon, to.value), "Now: **Day %d, %02d:00**" % (new_day, new_hour),
+                                              YELLOW if to.value == "morning" else DARK, output=out, footer=by(inter)))
+
+    # ---------------- setup (from Discord)
+    def missing_perms(ch):
+        perms = ch.permissions_for(ch.guild.me)
+        missing = [n for n, ok in (("View Channel", perms.view_channel), ("Send Messages", perms.send_messages),
+                                   ("Embed Links", perms.embed_links), ("Add Reactions", perms.add_reactions)) if not ok]
+        return ("\n\n⚠️ I'm missing these permissions there: **%s**" % ", ".join(missing)) if missing else ""
+
+    intros = {
+        "console_channel": ("\U0001F4DF Server console", "The live server log appears here.\n"
+                            "Admins can type any console command in this channel (e.g. `saveworld`, `say hi`). "
+                            "✅ means it was sent.\n\nColours: \U0001F7E2 chat · \U0001F535 game events · "
+                            "\U0001F7E3 commands · \U0001F7E1 warnings · \U0001F534 errors"),
+        "chat_channel": ("\U0001F4AC Game chat", "In-game chat, joins, leaves and deaths show up here.\n"
+                         "Type here to talk to the players in game."),
+    }
+
+    async def set_channel(inter, key, attr, channel, label):
+        others = {"console_channel": "console", "chat_channel": "chat", "shell_channel": "shell"}
+        if channel:
+            for other_attr, other_label in others.items():
+                if other_attr != attr and getattr(bot.cfg, other_attr) == channel.id:
+                    await inter.response.send_message(embed=err_embed(
+                        "%s is already the **%s** channel. Use a different channel." % (channel.mention, other_label)),
+                        ephemeral=True)
+                    return False
+        value = channel.id if channel else 0
+        setattr(bot.cfg, attr, value)
+        bot.cfg.save(key, value or "")
+        if channel:
+            await inter.response.send_message(embed=ok_embed("%s channel set" % label, "Now using %s%s" % (
+                channel.mention, missing_perms(channel))))
+            if attr in intros:
+                try:
+                    await channel.send(embed=info_embed(*intros[attr]))
+                except discord.HTTPException:
+                    pass
+        else:
+            await inter.response.send_message(embed=ok_embed("%s channel turned off" % label))
+        return True
+
+    @setup.command(name="console", description="Choose the channel for the live server console (leave empty = off)")
+    async def setup_console(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None):
+        if await require(inter, bot.is_setup_admin, "Administrator permission"):
+            await set_channel(inter, "CONSOLE_CHANNEL_ID", "console_channel", channel, "Console")
+
+    @setup.command(name="chat", description="Choose the channel for game chat (leave empty = off)")
+    async def setup_chat(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None):
+        if await require(inter, bot.is_setup_admin, "Administrator permission"):
+            await set_channel(inter, "CHAT_CHANNEL_ID", "chat_channel", channel, "Chat")
+
+    @setup.command(name="shell", description="Choose the PRIVATE channel for the server shell (owner only, empty = off)")
+    async def setup_shell(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None):
+        if not await require(inter, bot.is_owner, "to be the owner of this Discord server"):
+            return
+        if channel and channel.permissions_for(channel.guild.default_role).view_channel:
+            await inter.response.send_message(embed=err_embed(
+                "%s can be seen by everyone. The shell gives full control of the server, so make the channel "
+                "**private** first (Edit Channel → Permissions → Private Channel), then try again." % channel.mention,
+                "Channel must be private"), ephemeral=True)
+            return
+        if await set_channel(inter, "SHELL_CHANNEL_ID", "shell_channel", channel, "Shell") and channel:
+            await channel.send(embed=shell_help_embed())
+
+    @setup.command(name="admin-role", description="Role that may use admin commands (leave empty = Manage Server permission)")
+    async def setup_role(inter: discord.Interaction, role: Optional[discord.Role] = None):
+        if not await require(inter, bot.is_setup_admin, "Administrator permission"):
+            return
+        bot.cfg.admin_role = role.id if role else 0
+        bot.cfg.save("ADMIN_ROLE_ID", role.id if role else "")
+        await inter.response.send_message(embed=ok_embed(
+            "Admin role set", role.mention if role else "Anyone with the **Manage Server** permission"))
+
+    @setup.command(name="shell-user", description="Allow or remove someone in the shell channel (owner only)")
+    @app_commands.choices(action=[app_commands.Choice(name="allow", value="add"),
+                                  app_commands.Choice(name="remove", value="remove")])
+    async def setup_shell_user(inter: discord.Interaction, action: app_commands.Choice[str], user: discord.User):
+        if not await require(inter, bot.is_owner, "to be the owner of this Discord server"):
+            return
+        if action.value == "add":
+            bot.cfg.shell_users.add(user.id)
+        else:
+            bot.cfg.shell_users.discard(user.id)
+        bot.cfg.save("SHELL_USER_IDS", ",".join(str(u) for u in sorted(bot.cfg.shell_users)))
+        await inter.response.send_message(embed=ok_embed("Shell access updated", "%s %s use the shell channel." % (
+            user.mention, "can now" if action.value == "add" else "can no longer")), ephemeral=True)
+
+    @setup.command(name="show", description="Show the current settings")
+    async def setup_show(inter: discord.Interaction):
+        def ch(cid):
+            return "<#%d>" % cid if cid else "*off*"
+        c = bot.cfg
+        e = discord.Embed(title="⚙ Bot settings", color=BLURPLE)
+        e.add_field(name="Console channel", value=ch(c.console_channel))
+        e.add_field(name="Chat channel", value=ch(c.chat_channel))
+        e.add_field(name="Shell channel", value=ch(c.shell_channel))
+        e.add_field(name="Admin role", value="<@&%d>" % c.admin_role if c.admin_role else "Manage Server permission")
+        e.add_field(name="Shell users", value=" ".join("<@%d>" % u for u in sorted(c.shell_users)) or "server owner only")
+        e.add_field(name="Start from Discord", value="✅ set up" if c.start_cmd else "❌ not set up")
+        e.add_field(name="Backups channel", value=ch(c.backup_channel))
+        e.add_field(name="Info display", value=ch(c.info_channel))
+        e.add_field(name="World backups", value="every %sh · %d kept" % (c.backup_hours, len(list_backups(c)))
+                    if c.backup_hours > 0 else "off")
+        e.add_field(name="Auto repair", value="on" if c.auto_repair else "off")
+        e.add_field(name="Claude", value="\u2705 set up" if c.anthropic_key else "not set up")
+        e.add_field(name="Updates from Discord", value="\u2705 set up" if bot.updates_configured() else "\u274C not set up")
+        e.add_field(name="Bot version", value="v%s%s" % (BOT_VERSION, " · auto-updates" if c.update_url and c.auto_update_bot else ""))
+        e.add_field(name="Game server", inline=False, value=(
+            "\U0001F7E2 connected" if bot.telnet.connected else "\U0001F534 not connected") + " · `%s:%s`" % (
+            c.telnet_host, c.telnet_port))
+        await inter.response.send_message(embed=e, ephemeral=True)
+
+    @setup.command(name="backups", description="Choose the channel where world backups are posted (empty = off)")
+    @app_commands.describe(channel="Channel for backup reports and files", upload="Also upload the backup files when they fit")
+    async def setup_backups(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None,
+                            upload: Optional[bool] = None):
+        if not await require(inter, bot.is_setup_admin, "Administrator permission"):
+            return
+        if upload is not None:
+            bot.cfg.backup_upload = upload
+            bot.cfg.save("BACKUP_UPLOAD", "true" if upload else "false")
+        bot.cfg.backup_channel = channel.id if channel else 0
+        bot.cfg.save("BACKUP_CHANNEL_ID", channel.id if channel else "")
+        if not channel:
+            await inter.response.send_message(embed=ok_embed("Backup channel turned off",
+                                                             "Backups are still made and kept on the server."))
+            return
+        await inter.response.send_message(embed=ok_embed("Backup channel set", (
+            "World backups are posted in %s%s.\nThe server keeps them too: every %sh (when someone played), "
+            "the newest %d plus one per day for a week.%s") % (
+            channel.mention, " with the files when they fit" if bot.cfg.backup_upload else "",
+            bot.cfg.backup_hours, bot.cfg.backup_keep, missing_perms(channel))))
+
+    @setup.command(name="info", description="Show a live server info display in a channel (empty = off)")
+    @app_commands.describe(channel="Channel for the display (one message that updates every minute)",
+                           address="The address players connect to, e.g. play.example.com",
+                           show_password="Show the server password in the display")
+    async def setup_info(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None,
+                         address: Optional[str] = None, show_password: Optional[bool] = None):
+        if not await require(inter, bot.is_setup_admin, "Administrator permission"):
+            return
+        c = bot.cfg
+        if address is not None:
+            c.server_address = address.strip()
+            c.save("SERVER_ADDRESS", c.server_address)
+        if show_password is not None:
+            c.show_password = show_password
+            c.save("SHOW_PASSWORD", "true" if show_password else "false")
+        if channel is None:
+            if address is None and show_password is None:
+                c.info_channel, c.info_message = 0, 0
+                c.save("INFO_CHANNEL_ID", "")
+                c.save("INFO_MESSAGE_ID", "")
+                await inter.response.send_message(embed=ok_embed("Info display turned off"))
+            else:
+                await inter.response.send_message(embed=ok_embed("Info display updated"))
+                await bot.refresh_info()
+            return
+        if channel.id != c.info_channel:
+            c.info_channel, c.info_message = channel.id, 0
+            c.save("INFO_CHANNEL_ID", channel.id)
+            c.save("INFO_MESSAGE_ID", "")
+        warn = ""
+        if c.show_password and xml_props(find_server_config(c)).get("ServerPassword"):
+            warn = "\n\n\U0001F511 The server password is shown there: everyone who can see %s can read it." % channel.mention
+        await inter.response.send_message(embed=ok_embed("Info display set", "It's in %s and updates every minute.%s%s" % (
+            channel.mention, warn, missing_perms(channel))))
+        await bot.refresh_info()
+
+
+# --------------------------------------------------------------------------- shell command: 7dtd repair | scan | backup | diagnose
+
+CLI_HELP = """Usage: 7dtd <command>
+
+  repair     fix a server that's stuck while starting (damaged world files)
+             add --yes to skip the question, --reset-ok to also reset areas without a good backup
+  scan       only check the world files, change nothing
+  backup     make a world backup now
+  diagnose   check the server; with ANTHROPIC_API_KEY set, Claude explains what's wrong
+"""
+
+
+def cli_print(title, text=""):
+    plain = re.sub(r"\*\*|`|\*", "", text)
+    print("\n== %s ==\n%s" % (re.sub(r"[^\x20-\x7e]", "", title).strip(), plain))
+
+
+async def cli_watch(cfg):
+    """A StartupWatch that has read the current game log."""
+    watch, gamelog = StartupWatch(), GameLog(cfg)
+
+    async def pump():
+        lines, replay = gamelog.read_new()
+        for line in lines:
+            watch.feed(line, live=not replay)
+    await pump()
+    if not game_process_running():
+        watch.state = "offline"
+    return watch, pump
+
+
+async def cli_main(cfg, cmd, flags):
+    N = cfg.command_name
+    if cmd == "scan":
+        watch, _ = await cli_watch(cfg)
+        save = find_save_dir(cfg, watch.region_errors[0] if watch.region_errors else None)
+        if not save:
+            print("Couldn't find the world's save folder (set SAVE_DIR= in %s)." % cfg.path)
+            return 1
+        damaged, leftovers = scan_save(save, watch.region_errors)
+        print("World:  %s\nServer: %s" % (save, watch.state))
+        if not damaged and not leftovers:
+            print("All region files look healthy.")
+            return 0
+        plan = restore_plan(cfg, list(damaged), save)
+        for n, why in damaged.items():
+            print("  DAMAGED  %-20s %-28s %s" % (n, why, "good copy in " + plan[n]["name"] if plan[n] else "no good backup"))
+        for n in leftovers:
+            print("  LEFTOVER %s" % n)
+        print("\nFix it with:  7dtd repair")
+        return 2
+    if cmd == "backup":
+        save = find_save_dir(cfg)
+        if not save:
+            print("Couldn't find the world's save folder (set SAVE_DIR= in %s)." % cfg.path)
+            return 1
+        lock = RepairLock()
+        if not lock.acquire():
+            print("A repair, restore or backup is already running.")
+            return 1
+        try:
+            if game_process_running():
+                await telnet_oneshot(cfg, ["saveworld"])
+            b = await make_backup(cfg, save)
+        finally:
+            lock.release()
+        print("Backup made: %s (%s)" % (b["path"], human_size(b["size"])))
+        return 0
+    if cmd == "diagnose":
+        watch, _ = await cli_watch(cfg)
+        report = diagnosis_report(cfg, watch, None)
+        print(report)
+        if cfg.anthropic_key:
+            print("\nAsking Claude…")
+            title, text = await ask_claude(cfg, report, " ".join(a for a in flags if not a.startswith("--")))
+            cli_print(title, text)
+        else:
+            print("\n(Add ANTHROPIC_API_KEY to %s to also get Claude's explanation.)" % cfg.path)
+        return 0
+    if cmd == "repair":
+        lock = RepairLock()
+        if not lock.acquire():
+            print("A repair, restore or backup is already running (maybe from Discord).")
+            return 1
+        try:
+            watch, pump = await cli_watch(cfg)
+            allow_reset = "--reset-ok" in flags
+            print("Server: %s" % watch.state)
+
+            async def progress(text):
+                print("  " + re.sub(r"[^\x20-\x7e]", "", text).strip())
+            if "--yes" not in flags and sys.stdin.isatty():
+                save = find_save_dir(cfg, watch.region_errors[0] if watch.region_errors else None)
+                damaged, _ = scan_save(save, watch.region_errors) if save else ({}, [])
+                if damaged:
+                    print("Damaged world files: %s" % ", ".join(damaged))
+                    print("I'll stop the game server, make a safety backup, fix these files and start it again.")
+                    if input("Continue? [Y/n] ").strip().lower() not in ("", "y", "yes"):
+                        return 1
+            rep = await repair_world(cfg, GameControl(cfg), watch, pump, progress, allow_reset=allow_reset)
+        finally:
+            lock.release()
+        title, text, _ = repair_summary(rep, N)
+        text = text.replace("/%s repair allow_reset:True" % N, "7dtd repair --reset-ok")
+        cli_print(title, text)
+        return 0 if rep.get("result") in ("ready", "clean", "fixed_offline", "not_started") else 1
+    print(CLI_HELP)
+    return 0 if cmd in ("help", "--help", "-h") else 1
+
+
+# --------------------------------------------------------------------------- main
+
+
+async def amain(cfg):
+    bot = Bridge(cfg)
+    async with bot:
+        await bot.start(cfg.token)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("discord").setLevel(logging.WARNING)
+    args = sys.argv[1:]
+    cli = None
+    if args and args[0] == "--cli":
+        cli = args[1] if len(args) > 1 else "help"
+        args = args[2:]
+    flags = [a for a in args if a.startswith("--") or not a.endswith(".env")]
+    paths = [a for a in args if a.endswith(".env")]
+    path = paths[0] if paths else os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.env")
+    cfg = Config(path)
+    if cli:
+        logging.getLogger().setLevel(logging.WARNING)
+        raise SystemExit(asyncio.run(cli_main(cfg, cli, flags)))
+    if not cfg.token:
+        raise SystemExit("DISCORD_TOKEN is not set in %s" % path)
+    try:
+        asyncio.run(amain(cfg))
+    except discord.LoginFailure:
+        raise SystemExit("Discord rejected the bot token. Check DISCORD_TOKEN in %s" % path)
+    except discord.PrivilegedIntentsRequired:
+        raise SystemExit(
+            "Enable 'MESSAGE CONTENT INTENT' for your bot: Discord Developer Portal -> your app -> Bot -> "
+            "Privileged Gateway Intents."
+        )
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
+__7DTD_BOT_PY__
+
+if [[ $KEEP_CONFIG == 0 ]]; then
+  umask_old=$(umask); umask 077
+  cat >"$APP_DIR/config.env" <<EOF
+# 7 Days to Die <-> Discord bridge settings. Edit, then: sudo systemctl restart ${APP_NAME}
+# Values are taken literally (no quotes needed).
+DISCORD_TOKEN=${DISCORD_TOKEN}
+CONSOLE_CHANNEL_ID=${CONSOLE_CHANNEL_ID}
+CHAT_CHANNEL_ID=${CHAT_CHANNEL_ID}
+ADMIN_ROLE_ID=${ADMIN_ROLE_ID}
+# Private channel with a shell on this machine (set it with /7dtd setup shell); extra allowed user IDs
+SHELL_CHANNEL_ID=
+SHELL_USER_IDS=
+
+TELNET_HOST=${TELNET_HOST}
+TELNET_PORT=${TELNET_PORT}
+TELNET_PASSWORD=${TELNET_PASSWORD}
+
+START_CMD=${START_CMD}
+STOP_CMD=${STOP_CMD}
+RESTART_CMD=${RESTART_CMD}
+
+# Regex of console lines NOT to post in Discord (default hides the periodic FPS/memory stats line)
+CONSOLE_EXCLUDE=INF Time: [0-9.]+m FPS:
+# How Discord messages appear in game ({name}, {message}; [RRGGBB]..[-] = colour)
+CHAT_FORMAT=[5865F2][Discord][-] {name}: {message}
+# Also relay party/friends chat (true/false)
+RELAY_ALL_CHAT=false
+# true = this token is also used by another bot program (don't change the bot's status text)
+SHARED_BOT=${SHARED_BOT:-false}
+# Name of the slash command group: /7dtd status, /7dtd players, ...
+COMMAND_NAME=7dtd
+RUN_USER=root
+
+# The bot updates itself from here (/7dtd bot-update). AUTO_UPDATE_BOT=false = only announce new versions
+UPDATE_URL=${DEFAULT_UPDATE_URL}
+AUTO_UPDATE_BOT=true
+BOT_UPDATE_CHECK_HOURS=6
+EOF
+  umask "$umask_old"
+else
+  BOT_ID=""; SHARED_BOT=$(sed -n 's/^SHARED_BOT=//p' "$APP_DIR/config.env" | head -n1)
+  # older versions ran the bot as the game's user; it now runs as root (server start + shell channel)
+  GAME_USER=$(sed -n 's/^RUN_USER=//p' "$APP_DIR/config.env" | head -n1)
+  [[ -n $GAME_USER ]] && id "$GAME_USER" >/dev/null 2>&1 || GAME_USER=root
+  set_conf RUN_USER root
+  rm -f "$SUDOERS_FILE"
+  START_CMD=$(sed -n 's/^START_CMD=//p' "$APP_DIR/config.env" | head -n1)
+  if [[ -z $START_CMD && $UPDATE_ONLY == 0 ]]; then
+    SERVER_CONFIG=${SERVER_CONFIG:-}
+    [[ -z $SERVER_CONFIG ]] && pick_server_config
+    [[ -n $SERVER_CONFIG ]] && GAME_USER=$(stat -c %U "$SERVER_CONFIG")
+    configure_start_stop
+    set_conf START_CMD "$START_CMD"; set_conf STOP_CMD "$STOP_CMD"; set_conf RESTART_CMD "$RESTART_CMD"
+  fi
+  if [[ $UPDATE_ONLY == 0 ]] && ! grep -qE '^(STEAMCMD|UPDATE_CMD)=.+' "$APP_DIR/config.env"; then
+    configure_updates
+  fi
+fi
+apply_update_conf
+if [[ $DEFAULT_UPDATE_URL == http* ]] && ! grep -q '^UPDATE_URL=' "$APP_DIR/config.env"; then
+  printf '\n# The bot updates itself from here (/7dtd bot-update). AUTO_UPDATE_BOT=false = only announce new versions\n' >>"$APP_DIR/config.env"
+  set_conf UPDATE_URL "$DEFAULT_UPDATE_URL"
+  set_conf AUTO_UPDATE_BOT true
+  set_conf BOT_UPDATE_CHECK_HOURS 6
+fi
+write_self_update_helper
+write_game_stop_helper
+harden_game_service
+if ! grep -q '^BACKUP_HOURS=' "$APP_DIR/config.env"; then
+  cat >>"$APP_DIR/config.env" <<'EOF'
+
+# World backups: every N hours (only when someone played), how many to keep, upload to the backups channel
+BACKUP_HOURS=6
+BACKUP_KEEP=8
+BACKUP_UPLOAD=true
+# Fix a server that's stuck on damaged world files by itself (only from backups; never resets map areas)
+AUTO_REPAIR=true
+# Claude explains problems (/7dtd diagnose). Paste an API key from console.anthropic.com, then restart the bot
+ANTHROPIC_API_KEY=
+EOF
+fi
+RUN_USER=root
+
+info "Installing discord.py (Python virtual environment)"
+[[ -x "$APP_DIR/venv/bin/python" ]] || python3 -m venv "$APP_DIR/venv"
+"$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check --upgrade "discord.py>=2.3,<3"
+"$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check --upgrade "anthropic>=2.19" \
+  || warn "Couldn't install the Claude package: /7dtd diagnose will work without Claude's explanation."
+write_cli
+"$APP_DIR/venv/bin/python" -m py_compile "$APP_DIR/bot.py"
+chown -R "$RUN_USER": "$APP_DIR"
+chmod 600 "$APP_DIR/config.env"
+ok "Bot installed"
+
+# ----------------------------------------------------------------- service
+if [[ $HAS_SYSTEMD == 1 ]]; then
+  cat >"$UNIT_FILE" <<EOF
+[Unit]
+Description=7 Days to Die <-> Discord bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${RUN_USER}
+WorkingDirectory=${APP_DIR}
+ExecStart=${APP_DIR}/venv/bin/python -u ${APP_DIR}/bot.py ${APP_DIR}/config.env
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable "$SERVICE" >/dev/null 2>&1
+  systemctl restart "$SERVICE"
+  sleep 6
+  if systemctl is-active --quiet "$SERVICE"; then
+    ok "Service '${APP_NAME}' is running and starts automatically on boot"
+  else
+    warn "The service did not stay up. Last log lines:"
+    journalctl -u "$SERVICE" -n 15 --no-pager || true
+  fi
+else
+  warn "systemd not found: start the bot yourself (e.g. in screen/tmux):"
+  echo "     sudo -u $RUN_USER $APP_DIR/venv/bin/python $APP_DIR/bot.py $APP_DIR/config.env"
+fi
+
+echo
+echo "${G}${B}Done!${N}"
+if [[ -n ${BOT_ID:-} && ${SHARED_BOT:-false} != true ]]; then
+  echo "  Invite the bot to your Discord server (if you haven't already):"
+  echo "  ${C}https://discord.com/oauth2/authorize?client_id=${BOT_ID}&scope=bot+applications.commands&permissions=84032${N}"
+fi
+cat <<EOF
+  • Pick/change channels in Discord:  /7dtd setup console | chat | shell | admin-role
+  • Console channel: live server log; admins can type any console command there.
+  • Chat channel:    talk to players in game, and see joins/leaves/deaths.
+  • Shell channel:   a shell on this machine, for the Discord server owner only.
+  • Commands:        /7dtd help | status | players | server | update | kick | ban | unban | announce
+                     /7dtd slap | spawn | horde | airdrop | time | cmd | bot-update
+                     /7dtd repair | diagnose | backup | info
+  • The bot keeps itself up to date (AUTO_UPDATE_BOT in config.env).
+  • In this container's shell:  7dtd repair | scan | backup | diagnose
+
+  Logs:        journalctl -u ${APP_NAME} -f
+  Settings:    ${APP_DIR}/config.env   (then: systemctl restart ${APP_NAME})
+  Update:      re-run the installer      Uninstall: sudo bash ${APP_DIR}/install.sh --uninstall
+EOF

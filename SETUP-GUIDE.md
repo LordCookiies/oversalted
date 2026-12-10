@@ -1,0 +1,233 @@
+# Setup guide: 7 Days to Die ⇄ Discord bot (v2.1)
+
+**What's new in 2.1**
+- 🟢 The bot tells you when the server is **ready to join**, and warns you when it gets **stuck while starting** (the problem we fixed by hand).
+- 🛠 **One-command repair**: `/7dtd repair` in Discord, or `7dtd repair` in the container. It fixes damaged world files from backups, so you don't have to reset parts of the map. It can even do this on its own.
+- 💾 **Automatic world backups**, optionally posted in a Discord channel.
+- 📋 **Info display**: one live message with the address, password, players, blood moon, stats and fun facts.
+- 🤖 **Claude built in** (optional): `/7dtd diagnose` explains what's wrong in plain language.
+- 🛡 **Prevention**: the game now saves the world before it stops (also when the container shuts down), and restarts by itself after a crash.
+
+You already have the bot running in container **114**, so start with **Part A**. Setting up on a new server from scratch? Go to **Part I** at the end.
+
+---
+
+## Part A: Install this version (5 minutes)
+
+### A1. Copy `install.sh` to Proxmox
+On Windows: open the folder with the new `install.sh`, click the address bar, type `powershell`, press Enter, then run:
+
+```bash
+scp install.sh root@192.168.2.34:/root/
+```
+
+Type your Proxmox root password. (Mac/Linux: same command in Terminal.)
+
+### A2. Run it
+In the Proxmox web page, click **pve** on the left, then **>_ Shell**. Run:
+
+```bash
+bash install.sh
+```
+
+It says *"The bridge is already installed in container 114 (7Days)"* and asks **"Update it there and keep your settings?"**. Press **Enter**. That's all: no other questions.
+
+At the end you see **Done!** Behind the scenes it has:
+- installed the new bot (your token, channels and other settings stay as they are)
+- made your game service **save the world before it stops** (this probably prevents the damaged files you had: before, a stop could end in a hard kill while the game was saving)
+- added the **`7dtd`** command to the container
+- installed what Claude needs
+
+In Discord's console channel you'll now see messages like **🟡 Server is starting…** and **🟢 Server is ready**.
+
+---
+
+## Part B: Set up the new features in Discord (3 minutes)
+
+### B1. The info display
+1. Make a channel, for example **`#server-info`**. Players can read it, but only you should be able to write in it.
+2. Type:
+   ```
+   /7dtd setup info channel:#server-info address:play.oversalted.nl
+   ```
+3. A message appears that updates every minute: status, **address + port**, **password** (read from your `serverconfig.xml`, so it's always the current one), players, game day, next blood moon, uptime, last backup, top zombie slayers and a rotating "Did you know?" fact.
+
+> 🔑 Everyone who can see that channel can read the password. Don't want that? Use `/7dtd setup info show_password:False`.
+
+Anyone can type `/7dtd info` to see the same card privately.
+
+### B2. The backups channel
+1. Make a **private** channel, for example **`#world-backups`** (admins only, and let the bot in).
+2. Type:
+   ```
+   /7dtd setup backups channel:#world-backups
+   ```
+3. Make your first backup right away:
+   ```
+   /7dtd backup now
+   ```
+
+### B3. Quick test
+- `/7dtd info`: shows the card.
+- `/7dtd backup list`: shows your backup.
+- `/7dtd diagnose`: runs a health check (with Claude's explanation once Part C is done).
+
+---
+
+## Part C: Turn on Claude (optional, 3 minutes)
+
+Claude reads the server's status and newest errors, then explains what's wrong and what to do. It also runs **by itself** when the server gets stuck and the bot can't fix it automatically.
+
+1. Go to **console.anthropic.com**, sign in, open **API Keys**, click **Create Key** and copy it. You pay per use; one diagnosis usually costs a few cents.
+2. In the Proxmox Shell, open the bot's settings:
+   ```bash
+   pct exec 114 -- nano /opt/7dtd-discord/config.env
+   ```
+3. Find the line `ANTHROPIC_API_KEY=` and paste your key right after the `=`. Save with **Ctrl+O**, **Enter**, **Ctrl+X**.
+4. Restart the bot:
+   ```bash
+   pct exec 114 -- systemctl restart 7dtd-discord
+   ```
+5. In Discord: `/7dtd diagnose`, or ask something specific: `/7dtd diagnose question:why can't people join?`
+
+> 🔒 Never paste the key in Discord. Claude gets the status report and recent log errors with **IP addresses, player IDs and passwords removed**. It gives advice only: it never changes anything on your server by itself.
+
+---
+
+## Part D: Automatic bot updates
+
+The bot can update itself, with an automatic rollback if a new version doesn't start. It needs a place online to download new versions from: a GitHub repository. This one-time setup isn't done yet:
+
+1. Create an empty **public** repository at **github.com/new**, for example `7dtd-discord-bot`. Nothing secret goes in it; your token and settings stay on your server.
+2. Connect GitHub to Claude at **https://claude.ai/connect-github** and give the Claude GitHub App access to that repository.
+3. Tell me its name (like `yourname/7dtd-discord-bot`). I'll publish the bot there. From then on, updates install themselves.
+
+**Until then, the easy way:** no more copying files to Proxmox. In Discord, type `/7dtd bot-update`, attach the new `install.sh` in the **file** option, and press Enter. The bot installs it and restarts (about a minute). If the new version doesn't start, the old one comes back automatically.
+
+---
+
+## Part E: If the server gets stuck again
+
+**What you'll see:** a red **🔴 Server stuck while starting** message in the console channel, naming the damaged file(s). Players get kicked with *"Server is still initializing"*.
+
+**What happens next:**
+1. **The bot tries to fix it by itself.** If your backups have a good copy of every damaged file, it stops the server, makes a safety backup, puts the good copies back and starts the server again. You get **✅ World repaired** and players can join. Nothing is lost except changes made in those map areas since that backup.
+2. **If a damaged file has no good backup copy**, the bot asks for your OK first (**✋ I need your OK**). Then type:
+   ```
+   /7dtd repair allow_reset:True
+   ```
+   Those map areas are rebuilt fresh (anything built there is gone), just like we did by hand. The rest of the world stays as it is.
+3. **Still stuck?** `/7dtd diagnose` tells you what's going on.
+
+**From the shell** (in Proxmox: `pct enter 114`), the same all-in-one fix:
+
+| Command | What it does |
+|---|---|
+| `7dtd repair` | The whole fix: stop the server, safety backup, find all damaged files, restore or reset them, start, check that it loads (and repeat if more damage shows up) |
+| `7dtd repair --reset-ok` | Same, and also resets areas without a good backup |
+| `7dtd scan` | Only check the world files; changes nothing |
+| `7dtd backup` | Make a world backup now |
+| `7dtd diagnose` | Health check, plus Claude's explanation if it's set up |
+
+The damaged files are never deleted. They're moved to `/opt/7dtd-discord/world-backups/damaged-files/`.
+
+---
+
+## Part F: World backups
+
+- **When:** every 6 hours, but only if someone played since the last backup. Also automatically before every game update, repair and restore.
+- **Where:** `/opt/7dtd-discord/world-backups/` in container 114. It keeps the newest 8, plus one per day for the last week.
+- **Discord:** each backup is posted in your backups channel. The file is uploaded when it fits: Discord allows **10 MB per file** (50 MB or 100 MB with server boosts). The bot splits it into up to 8 parts. A big world is usually larger than that; then only the report is posted and the file stays on the server.
+- **Put a whole backup back:** `/7dtd backup restore` (server owner only). Pick one from the list. The bot stops the server, makes a safety backup of the current world, restores, and starts it again.
+
+> 💡 **Best extra safety net: a Proxmox backup of the whole container.** In Proxmox: **Datacenter → Backup → Add**. Select **114**, set Schedule to **daily**, Mode **Snapshot**, and keep for example the last 7. If the container itself ever breaks, you get everything back, including the bot.
+
+---
+
+## Part G: All commands
+
+Type **`/7dtd help`** in Discord any time. 🔒 = admins, 👑 = server owner / Discord admins.
+
+| Command | What it does |
+|---|---|
+| `/7dtd status` · `/7dtd players` | Online or not, game day and time, next blood moon, players |
+| `/7dtd info` | Address, password, players and stats (only you see it) |
+| `/7dtd server start / stop / restart` 🔒 | Control the game server (stop warns players and saves first) |
+| `/7dtd update` 🔒 | Update the game to the newest version (backs up the world and your `serverconfig.xml` first) |
+| `/7dtd repair` 🔒 | Server stuck while starting? Fixes damaged world files |
+| `/7dtd diagnose` 🔒 | Health check, with Claude's explanation |
+| `/7dtd backup now / list` 🔒 | World backups |
+| `/7dtd backup restore` 👑 | Put a whole world backup back |
+| `/7dtd kick` / `ban` / `unban` 🔒 | Player names are suggested as you type |
+| `/7dtd announce` 🔒 | Big red message in game |
+| `/7dtd cmd <command>` 🔒 | Run any console command and see the result |
+| `/7dtd slap <player>` | Slap someone with something random (anyone can use it) |
+| `/7dtd spawn` · `horde` · `airdrop` · `time` 🔒 | Fun: send chickens, hordes, supply drops, skip to morning or night |
+| `/7dtd bot-update` 👑 | Update the bot (from GitHub, or attach a new `install.sh`) |
+| `/7dtd setup console / chat / shell / backups / info` 👑 | Pick channels (leave empty to turn off) |
+| `/7dtd setup admin-role / shell-user / show` 👑 | Permissions and an overview of all settings |
+
+In the **console channel**, admins can type any server command (`saveworld`, `say hi`…). In the **chat channel** you talk with players in game. In the private **shell channel** you get a shell on the container.
+
+---
+
+## Part H: Settings
+
+Most settings change from Discord with `/7dtd setup …`. The rest are in `/opt/7dtd-discord/config.env`. Edit it with `pct exec 114 -- nano /opt/7dtd-discord/config.env`, then restart with `pct exec 114 -- systemctl restart 7dtd-discord`.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `BACKUP_HOURS` | `6` | Hours between world backups (`0` = off) |
+| `BACKUP_KEEP` | `8` | How many recent backups to keep (plus one per day for a week) |
+| `BACKUP_UPLOAD` | `true` | Upload backup files to the backups channel when they fit |
+| `AUTO_REPAIR` | `true` | Fix a stuck server by itself (only from backups, never resets areas) |
+| `ANTHROPIC_API_KEY` | *(empty)* | Turns on Claude for `/7dtd diagnose` |
+| `AI_AUTO_DIAGNOSE` | `true` | Ask Claude by itself when the server gets stuck |
+| `AUTO_UPDATE_BOT` | `true` | Install bot updates by itself (`false` = only announce them) |
+| `DISK_WARN_PERCENT` | `90` | Warn in Discord when the disk is this full |
+| `STARTUP_WARN_MINUTES` | `20` | Warn when the server is still loading after this long |
+| `SAVE_DIR` · `LOG_FILE` | *(automatic)* | Only if the bot can't find the world folder or game log by itself |
+
+---
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `/7dtd` or the new commands don't show up | Wait a minute, then press **Ctrl+R** in Discord. |
+| No "Server is ready" messages | The bot reads the game's log file. Check that the game runs in container 114. If the log is somewhere unusual, set `LOG_FILE=` (Part H). |
+| `/7dtd repair` says it can't find the save folder | Set `SAVE_DIR=` to the folder that contains `Region`, e.g. `/home/steam/.local/share/7DaysToDie/Saves/Navezgane/MyGame` |
+| "Disk almost full" warning | Proxmox → container 114 → Resources → Root Disk → Volume Action → Resize (+10 GB). |
+| Claude says "API key rejected" | Check `ANTHROPIC_API_KEY` (Part C) and that your Anthropic account has credit. |
+| `/7dtd update` says "Not set up" | Run the installer again; it finds or installs SteamCMD. |
+| Bot reacts ⛔ in the console channel | You're not an admin: give yourself the admin role. |
+| Your other bot stopped working | You probably pressed "Reset Token". Put the new token in your other bot's settings too. |
+| Anything else | Look at the bot's log (below), or run `/7dtd diagnose`. |
+
+**Bot log:**
+```bash
+pct exec 114 -- journalctl -u 7dtd-discord -n 50
+```
+
+**Uninstall** (your game server and world backups are kept):
+```bash
+pct exec 114 -- bash /opt/7dtd-discord/install.sh --uninstall
+```
+
+---
+
+## Part I: Installing on a new server from scratch
+
+1. **Discord:**
+   - Use your existing bot's token. Don't press "Reset Token": that breaks your other bot until you update it there too.
+   - In the Discord Developer Portal → your app → **Bot**, turn on **MESSAGE CONTENT INTENT**.
+   - In Discord: **User Settings → Advanced → Developer Mode** on.
+   - Make a private `#server-console` and a `#game-chat` channel, and copy their IDs (right-click → Copy Channel ID).
+2. **Copy** `install.sh` to Proxmox (step A1), open the **pve → Shell** and run `bash install.sh`.
+3. **Answer the questions:**
+   - It finds your game server's container. Press Enter to install there.
+   - Paste the bot token. Nothing shows while you paste; that's normal.
+   - Answer **y** to *"token of a bot you ALREADY run"*.
+   - Paste the two channel IDs.
+   - For everything else, press Enter.
+4. Then do **Part B** (and C, if you want Claude).
