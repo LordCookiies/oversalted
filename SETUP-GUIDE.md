@@ -14,20 +14,11 @@ You already have the bot running in container **114**, so start with **Part A**.
 
 ## Part A: Install this version (5 minutes)
 
-### A1. Copy `install.sh` to Proxmox
-On Windows: open the folder with the new `install.sh`, click the address bar, type `powershell`, press Enter, then run:
-
-```bash
-scp install.sh root@192.168.2.34:/root/
-```
-
-Type your Proxmox root password. (Mac/Linux: same command in Terminal.)
-
-### A2. Run it
+### A1. Download and run it
 In the Proxmox web page, click **pve** on the left, then **>_ Shell**. Run:
 
 ```bash
-bash install.sh
+curl -fsSLo install.sh https://raw.githubusercontent.com/LordCookiies/oversalted/main/install.sh && bash install.sh
 ```
 
 It says *"The bridge is already installed in container 114 (7Days)"* and asks **"Update it there and keep your settings?"**. Press **Enter**. That's all: no other questions.
@@ -94,15 +85,13 @@ Claude reads the server's status and newest errors, then explains what's wrong a
 
 ---
 
-## Part D: Automatic bot updates
+## Part D: Automatic bot updates ✅ set up
 
-The bot can update itself, with an automatic rollback if a new version doesn't start. It needs a place online to download new versions from: a GitHub repository. This one-time setup isn't done yet:
+New versions are published to **github.com/LordCookiies/oversalted**. The bot checks there regularly, installs a new version by itself and restarts (about a minute). If the new version doesn't start, the old one comes back automatically. You'll see a message about it in the console channel.
 
-1. Create an empty **public** repository at **github.com/new**, for example `7dtd-discord-bot`. Nothing secret goes in it; your token and settings stay on your server.
-2. Connect GitHub to Claude at **https://claude.ai/connect-github** and give the Claude GitHub App access to that repository.
-3. Tell me its name (like `yourname/7dtd-discord-bot`). I'll publish the bot there. From then on, updates install themselves.
-
-**Until then, the easy way:** no more copying files to Proxmox. In Discord, type `/7dtd bot-update`, attach the new `install.sh` in the **file** option, and press Enter. The bot installs it and restarts (about a minute). If the new version doesn't start, the old one comes back automatically.
+- Check right now: `/7dtd bot-update`
+- Only want to be told, not auto-install? Set `AUTO_UPDATE_BOT=false` (Part H).
+- Without GitHub: `/7dtd bot-update` with a new `install.sh` attached in the **file** option also works.
 
 ---
 
@@ -223,7 +212,7 @@ pct exec 114 -- bash /opt/7dtd-discord/install.sh --uninstall
    - In the Discord Developer Portal → your app → **Bot**, turn on **MESSAGE CONTENT INTENT**.
    - In Discord: **User Settings → Advanced → Developer Mode** on.
    - Make a private `#server-console` and a `#game-chat` channel, and copy their IDs (right-click → Copy Channel ID).
-2. **Copy** `install.sh` to Proxmox (step A1), open the **pve → Shell** and run `bash install.sh`.
+2. **Run** the command from step A1 in the **pve → Shell**.
 3. **Answer the questions:**
    - It finds your game server's container. Press Enter to install there.
    - Paste the bot token. Nothing shows while you paste; that's normal.
