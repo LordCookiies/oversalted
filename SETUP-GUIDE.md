@@ -209,6 +209,7 @@ Most settings change from Discord with `/7dtd setup …` and `/bot …`. The res
 | `STARTUP_WARN_MINUTES` | `20` | Warn when the server is still loading after this long |
 | `STATUS_FACTS` | `true` | A new server fact or stat in the bot's status line |
 | `STATUS_MINUTES` | `60` | Minutes between new status facts |
+| `HOME_GUILD_ID` | *(automatic)* | Your Discord server. Other servers only get `/lol` and `/help` |
 | `RIOT_API_KEY` | *(empty)* | Riot key for `/lol profile`, `live`, `rotation`, `leaderboard` (Part J) |
 | `LOL_REGION` | `euw1` | Default League server (`na1`, `eun1`, `kr`…) |
 | `LOL_ENABLED` | `true` | `false` = no `/lol` commands |
@@ -279,7 +280,7 @@ For players' ranks and games you need a **Riot API key** (free):
    ```bash
    pct exec 114 -- systemctl restart 7dtd-discord
    ```
-4. Everyone links their account once: `/lol link riot_id:Name#TAG`. Then `/lol profile`, `/lol live` and `/lol leaderboard` work.
+4. Everyone links their account once: `/lol link riot_id:Name#TAG` (fill in the **riot_id** option; `/lol link unlink:True` removes it). Then `/lol profile`, `/lol live` and `/lol leaderboard` work.
 
 > ⚠ A **development key stops working after 24 hours**. For a key that keeps working, click **Register Product → Personal API Key** on the same site and describe the bot ("Discord bot for my friends' server: profiles, live games, leaderboard"). Approval usually takes a few days. The bot tells you in Discord when the key has expired.
 > 🔒 Never paste the key in Discord.
@@ -295,3 +296,14 @@ The bot already protects itself: cooldowns on heavy commands, a chat limit of 5 
 3. **Channels.** Keep the **console** and **shell** channels private (only admins / you). The **chat** channel can be public.
 4. **Slow mode** on the chat channel (Edit Channel → Slowmode, 5 seconds) keeps the game chat readable when it's busy.
 5. A channel like `#bot-commands` for `/lol` and `/7dtd status` keeps the rest of the server tidy.
+
+---
+
+## Part L: Add the bot to another Discord server (e.g. a friend's)
+
+1. **discord.com/developers/applications** → your bot → **OAuth2** → **OAuth2 URL Generator**.
+2. Tick **bot** and **applications.commands**.
+3. Under **Bot Permissions** tick: *View Channels*, *Send Messages*, *Embed Links*, *Attach Files*, *Read Message History*, *Add Reactions*, *Use Slash Commands*. **Not** Administrator.
+4. Copy the **Generated URL** at the bottom and send it to your friend. They open it and pick their server.
+
+In that server the bot only has `/lol` and `/help`. The game server, backups, console and shell stay in your own server; the owner and admins of the other server can't use them. Your home server is found by itself (the one with the bot's channels) and saved as `HOME_GUILD_ID`.

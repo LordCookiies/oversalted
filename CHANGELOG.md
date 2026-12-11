@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.1
+- **Safe to add the bot to other Discord servers.** Your server is now the bot's home server (`HOME_GUILD_ID`, found by itself). In any other server the bot only has `/lol` and `/help`; owners and admins there get **no** control over the game server, backups or the shell.
+- `/lol leaderboard` shows only the people who linked in that server.
+- An empty `/lol link` now explains how to link instead of unlinking you. To unlink: `/lol link unlink:True`.
+
 ## 2.5.0
 - **League of Legends** commands under `/lol`:
   - `/lol champion` (abilities with cooldowns, tips, how to play against it, build links), `/lol item`, `/lol patch`, `/lol random` (random champion, by class, with a lane).

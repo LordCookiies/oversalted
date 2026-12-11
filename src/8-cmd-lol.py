@@ -480,15 +480,27 @@ def register_lol(bot, k):
 
     # ---------------- player data (Riot API key)
     @lol.command(name="link", description="Link your Riot ID, so /lol profile and the leaderboard know you")
-    @app_commands.describe(riot_id="Your Riot ID with tag, like Faker#KR1 (empty = unlink)", region="Your server")
+    @app_commands.describe(riot_id="Your Riot ID with tag, like Faker#KR1", region="Your server",
+                           unlink="True = remove your linked Riot ID")
     @app_commands.choices(region=region_choices)
     async def link(inter: discord.Interaction, riot_id: Optional[str] = None,
-                   region: Optional[app_commands.Choice[str]] = None):
-        d = links()
-        if not riot_id:
-            d.pop(str(inter.user.id), None)
+                   region: Optional[app_commands.Choice[str]] = None, unlink: bool = False):
+        uid = str(inter.user.id)
+        if unlink:
+            d = links()
+            had = d.pop(uid, None)
             save_links(d)
-            await inter.response.send_message(embed=ok_embed("Riot ID unlinked"), ephemeral=True)
+            await inter.response.send_message(embed=ok_embed("Riot ID unlinked") if had else info_embed(
+                "Nothing to unlink", "You haven't linked a Riot ID."), ephemeral=True)
+            return
+        if not riot_id:
+            now = links().get(uid)
+            await inter.response.send_message(embed=info_embed("\U0001F517 Link your Riot ID", (
+                "%sType your Riot ID **with the tag** in the `riot_id` option:\n`/%s link riot_id:Faker#KR1`\n\n"
+                "You find it in the League client under your profile name. Not on %s? Also pick `region`.\n"
+                "To remove it: `/%s link unlink:True`") % (
+                "You're linked as **%s** (%s).\n\n" % (esc(now["riot_id"]), now.get("region", "").upper()) if now else "",
+                L, cfg.lol_region.upper(), L)), ephemeral=True)
             return
         if not RIOT_ID_RE.match(riot_id):
             await inter.response.send_message(embed=err_embed("Use your Riot ID with the tag, like **Faker#KR1**."),
@@ -504,7 +516,11 @@ def register_lol(bot, k):
             except RiotError as ex:
                 await inter.followup.send(embed=riot_problem(ex), ephemeral=True)
                 return
-        d[str(inter.user.id)] = {"riot_id": name, "region": plat}
+        d = links()                                   # read again: others may have linked meanwhile
+        guilds = set(d.get(uid, {}).get("guilds", []))
+        if inter.guild_id:
+            guilds.add(inter.guild_id)
+        d[uid] = {"riot_id": name, "region": plat, "guilds": sorted(guilds)}
         save_links(d)
         await inter.followup.send(embed=ok_embed("Riot ID linked", "You're **%s** (%s). `/%s profile` now shows you, "
                                                  "and you're on `/%s leaderboard`." % (
@@ -629,7 +645,9 @@ def register_lol(bot, k):
     @app_commands.checks.cooldown(1, 30, key=lambda i: i.guild_id or 0)
     async def leaderboard(inter: discord.Interaction):
         await inter.response.defer()
-        entries = list(links().items())
+        home = bot.cfg.home_guild
+        entries = [(uid, v) for uid, v in links().items()        # only people who linked in this server
+                   if inter.guild_id in v.get("guilds", [home])]
         if not entries:
             await inter.followup.send(embed=info_embed("\U0001F3C6 Leaderboard", (
                 "Nobody linked a Riot ID yet. Use `/%s link` to join the leaderboard." % L)))

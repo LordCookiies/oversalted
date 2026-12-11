@@ -433,6 +433,7 @@ class Bridge(discord.Client):
         self.cfg = cfg
         self.tree = app_commands.CommandTree(self)
         self.tree.on_error = self.on_command_error
+        self.tree.interaction_check = self.check_guild
         self._cache = {}             # key -> (time, value): shared answers so many players don't flood the console
         self._chat_times = {}        # user id -> recent chat message times (spam limit for the chat relay)
         self.telnet = TelnetClient(
@@ -525,7 +526,16 @@ class Bridge(discord.Client):
                     self._global_names = set()
             owned = self.owned_commands()
             mine = []
+            public = {self.cfg.help_command, self.cfg.lol_command}
+            home = self.is_home(guild)
+            if not home:     # remove game/bot commands we may have added here before
+                for c in existing:
+                    if c.get("name") in owned and c.get("name") not in public:
+                        await self.http.delete_guild_command(self.application_id, guild.id, c["id"])
+                        names.discard(c.get("name"))
             for command in self.tree.get_commands():
+                if not home and command.name not in public:
+                    continue
                 if command.name not in owned and (command.name in names or command.name in self._global_names):
                     if (guild.id, command.name) not in self._warned:
                         self._warned.add((guild.id, command.name))
@@ -550,6 +560,7 @@ class Bridge(discord.Client):
     async def command_watchdog(self):
         """Register commands at start, then re-add them if something removed them."""
         await self.wait_until_ready()
+        self.find_home_guild()
         first = True
         while not self.is_closed():
             for guild in list(self.guilds):
@@ -558,19 +569,47 @@ class Bridge(discord.Client):
             await asyncio.sleep(600)
 
     # ---- permissions
+    def is_home(self, guild):
+        """Is this the bot's own Discord server? Owners and admins of any OTHER server the bot is in get
+        no power over the game server or the container: there only the public commands exist."""
+        gid = getattr(guild, "id", guild)
+        return bool(gid) and gid == self.cfg.home_guild
+
+    def find_home_guild(self):
+        """HOME_GUILD_ID not set yet: it's the server with the bot's channels, or the only server it is in."""
+        if self.cfg.home_guild:
+            return
+        home = None
+        c = self.cfg
+        for cid in (c.console_channel, c.chat_channel, c.shell_channel, c.info_channel, c.backup_channel):
+            channel = self.get_channel(cid) if cid else None
+            if channel is not None and getattr(channel, "guild", None):
+                home = channel.guild
+                break
+        if home is None and len(self.guilds) == 1:
+            home = self.guilds[0]
+        if home is None:
+            log.warning("The bot is in %d Discord servers and HOME_GUILD_ID is not set: game and bot commands are "
+                        "off until you set HOME_GUILD_ID in config.env", len(self.guilds))
+            return
+        c.home_guild = home.id
+        c.save("HOME_GUILD_ID", home.id)
+        log.info("Home Discord server: %s (%s)", home.name, home.id)
+
     def is_owner(self, user):
-        """Discord server owner or the bot's owner."""
+        """The bot's owner, or the owner of the bot's home Discord server."""
         if user.id in self.owner_ids:
             return True
-        return isinstance(user, discord.Member) and user.guild.owner_id == user.id
+        return isinstance(user, discord.Member) and self.is_home(user.guild) and user.guild.owner_id == user.id
 
     def is_setup_admin(self, user):
-        return self.is_owner(user) or (isinstance(user, discord.Member) and user.guild_permissions.administrator)
+        return self.is_owner(user) or (isinstance(user, discord.Member) and self.is_home(user.guild)
+                                       and user.guild_permissions.administrator)
 
     def is_admin(self, member):
         if self.is_setup_admin(member):
             return True
-        if not isinstance(member, discord.Member):
+        if not isinstance(member, discord.Member) or not self.is_home(member.guild):
             return False
         if self.cfg.admin_role:
             return any(r.id == self.cfg.admin_role for r in member.roles)
@@ -872,6 +911,17 @@ class Bridge(discord.Client):
     async def console_lines_cached(self, command, max_age=10):
         return await self.cached(("console", command), max_age,
                                  lambda: self.telnet.run_command(command, quiet=True))
+
+    async def check_guild(self, inter):
+        """Second lock (the commands aren't even registered there): game and bot commands only in the home server."""
+        root = inter.command.root_parent or inter.command if inter.command else None
+        if root is None or root.name in (self.cfg.help_command, self.cfg.lol_command) or self.is_home(inter.guild):
+            return True
+        if inter.user.id in self.owner_ids:
+            return True
+        await inter.response.send_message(embed=err_embed("This command only works in the bot's own server."),
+                                          ephemeral=True)
+        return False
 
     async def on_command_error(self, inter, error):
         """One friendly answer for any command that fails, instead of Discord's 'The application did not respond'."""

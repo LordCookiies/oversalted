@@ -318,6 +318,12 @@ def register_help(bot, k):
         app_commands.Choice(name="Game console commands", value="console"),
         app_commands.Choice(name="Channels & automatic", value="auto")])
     async def help_cmd(inter: discord.Interaction, category: Optional[app_commands.Choice[str]] = None):
+        if not bot.is_home(inter.guild) and inter.user.id not in bot.owner_ids:
+            # another Discord server: only the public commands exist there
+            e = help_category(inter.user, "lol") if bot.cfg.lol_enabled else info_embed(
+                "\U0001F916 Help", "This bot's commands work in its own server.")
+            await inter.response.send_message(embed=e, ephemeral=True)
+            return
         e = help_category(inter.user, category.value) if category else help_overview(inter.user)
         await inter.response.send_message(embed=e, view=HelpMenu(inter.user), ephemeral=True)
 
