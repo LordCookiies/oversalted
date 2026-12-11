@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.5.0
+- **League of Legends** commands under `/lol`:
+  - `/lol champion` (abilities with cooldowns, tips, how to play against it, build links), `/lol item`, `/lol patch`, `/lol random` (random champion, by class, with a lane).
+  - `/lol teams`: splits everyone in your voice channel (or a list of names) into two random teams, with random lanes and champions if you want, and a **Reroll** button.
+  - With a free Riot API key: `/lol link` your Riot ID, `/lol profile` (rank, best champions, last games), `/lol live` (who's in the game right now), `/lol rotation` (free champions), `/lol leaderboard` (everyone who linked, by Solo/Duo rank).
+- Ready for a big server:
+  - Cooldowns on the heavier commands, and server info is cached for a few seconds, so 100 people can't flood the game console.
+  - Discord → game chat: at most 5 messages per 15 seconds per person (⏳ = too fast), game colour codes are removed, long names and messages are cut short.
+  - A command that fails now gives a clear message instead of "The application did not respond".
+  - `/bot` is only shown to people with *Manage Server*.
+- Code split into smaller files (no changes in behaviour).
+
 ## 2.4.0
 - `/7dtd backup restore` can now fix a broken world with a backup you pick: **only the damaged map parts** (the rest of the world keeps all progress since the backup, the default) or **the whole world**. It checks first and only stops the server when there is something to fix. A whole-world restore of a backup that is itself damaged is refused.
 - `/7dtd backup keep`: keep a known-good backup forever, so it's never cleaned up.

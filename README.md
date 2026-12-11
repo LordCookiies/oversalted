@@ -10,6 +10,8 @@ Manage your 7 Days to Die dedicated server from Discord:
 - **World backups**: every 6 hours, before updates and repairs; posted in a Discord channel when they fit.
 - **Info display**: address, password, players, blood moon, stats and facts in one live message.
 - **Claude** (optional): `/7dtd diagnose` explains what's wrong.
+- **League of Legends** (`/lol`): champion and item info, random teams for custom games with a Reroll button, and with a Riot API key: profiles, live games, free rotation and a server leaderboard.
+- **Built for big servers**: cooldowns, caching, a chat spam limit and friendly error messages.
 - **Help menu**: `/help` shows every command by category, with a menu to browse them.
 - **Commands**: game server commands under `/7dtd`, general ones under `/bot` (`/bot settings`, `/bot update`, …).
 - **Status facts**: the bot's status shows a new server fact or stat every hour.

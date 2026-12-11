@@ -1,4 +1,9 @@
-# Setup guide: 7 Days to Die ⇄ Discord bot (v2.1)
+# Setup guide: 7 Days to Die ⇄ Discord bot (v2.5)
+
+**What's new in 2.5**
+- ⚔ **League of Legends commands** under `/lol`: champions, items, random teams for custom games, and (with a free Riot key) profiles, live games and a leaderboard. See **Part J**.
+- 🛡 **Ready for 100+ members**: cooldowns, a chat spam limit, clean error messages, and `/bot` hidden from people without *Manage Server*. See **Part K**.
+- Install: just wait (the bot updates itself) or type `/bot update`.
 
 **What's new in 2.1**
 - 🟢 The bot tells you when the server is **ready to join**, and warns you when it gets **stuck while starting** (the problem we fixed by hand).
@@ -177,6 +182,10 @@ Type **`/help`** in Discord any time: pick a category in its menu to see the com
 | `/bot shell / shell-user / admin-role` 👑 | Shell channel and permissions |
 | `/bot status-line` 👑 | Server facts in the bot's status |
 | `/bot settings` | Overview of all settings |
+| `/lol champion` · `item` · `patch` · `random` | League of Legends info (anyone) |
+| `/lol teams` | Random teams for a custom game from your voice channel (anyone) |
+| `/lol link` · `profile` · `live` · `rotation` · `leaderboard` | Riot account commands (anyone; needs `RIOT_API_KEY`, Part J) |
+| `/lol unlink-user` 🔒 | Remove someone's linked Riot ID |
 
 In the **console channel**, admins can type any server command (`saveworld`, `say hi`…). In the **chat channel** you talk with players in game. In the private **shell channel** you get a shell on the container.
 
@@ -200,6 +209,9 @@ Most settings change from Discord with `/7dtd setup …` and `/bot …`. The res
 | `STARTUP_WARN_MINUTES` | `20` | Warn when the server is still loading after this long |
 | `STATUS_FACTS` | `true` | A new server fact or stat in the bot's status line |
 | `STATUS_MINUTES` | `60` | Minutes between new status facts |
+| `RIOT_API_KEY` | *(empty)* | Riot key for `/lol profile`, `live`, `rotation`, `leaderboard` (Part J) |
+| `LOL_REGION` | `euw1` | Default League server (`na1`, `eun1`, `kr`…) |
+| `LOL_ENABLED` | `true` | `false` = no `/lol` commands |
 | `SAVE_DIR` · `LOG_FILE` | *(automatic)* | Only if the bot can't find the world folder or game log by itself |
 
 ---
@@ -216,6 +228,7 @@ Most settings change from Discord with `/7dtd setup …` and `/bot …`. The res
 | `/7dtd update` says "Not set up" | Run the installer again; it finds or installs SteamCMD. |
 | Bot reacts ⛔ in the console channel | You're not an admin: give yourself the admin role. |
 | Your other bot stopped working | You probably pressed "Reset Token". Put the new token in your other bot's settings too. |
+| `/lol profile` says "Riot key expired" | Development keys stop working after 24 hours: make a new one (Part J), or apply for a personal key. |
 | Anything else | Look at the bot's log (below), or run `/7dtd diagnose`. |
 
 **Bot log:**
@@ -245,3 +258,40 @@ pct exec 114 -- bash /opt/7dtd-discord/install.sh --uninstall
    - Paste the two channel IDs.
    - For everything else, press Enter.
 4. Then do **Part B** (and C, if you want Claude).
+
+---
+
+## Part J: League of Legends commands
+
+Without any setup, everyone can use:
+- `/lol champion name:` abilities with cooldowns, tips, how to play against it, links to builds on u.gg, op.gg and mobalytics.
+- `/lol item`, `/lol patch`, `/lol random` (optionally a class like *Tank*, and a lane).
+- `/lol teams`: join a voice channel and run it. It splits everyone into two teams, gives lanes (and champions with `champions: True`). Not in voice? Type the names: `players: Ann, Bob, Cas, Dan`. The person who made the teams presses **Reroll** for new ones.
+
+For players' ranks and games you need a **Riot API key** (free):
+1. Go to **developer.riotgames.com** and sign in with your League account.
+2. On the dashboard, copy the **Development API Key**.
+3. Put it in the bot's settings:
+   ```bash
+   pct exec 114 -- nano /opt/7dtd-discord/config.env
+   ```
+   Set `RIOT_API_KEY=` to the key, and `LOL_REGION=` to your server (`euw1` for EU West). Save, then:
+   ```bash
+   pct exec 114 -- systemctl restart 7dtd-discord
+   ```
+4. Everyone links their account once: `/lol link riot_id:Name#TAG`. Then `/lol profile`, `/lol live` and `/lol leaderboard` work.
+
+> ⚠ A **development key stops working after 24 hours**. For a key that keeps working, click **Register Product → Personal API Key** on the same site and describe the bot ("Discord bot for my friends' server: profiles, live games, leaderboard"). Approval usually takes a few days. The bot tells you in Discord when the key has expired.
+> 🔒 Never paste the key in Discord.
+
+---
+
+## Part K: Running it for a big server (100+ people)
+
+The bot already protects itself: cooldowns on heavy commands, a chat limit of 5 messages per 15 seconds per person into the game, and a clear message when a command fails. A few Discord settings help too:
+
+1. **Hide admin commands.** Server Settings → **Integrations** → your bot → you can choose per command who sees it. `/bot` is already hidden for people without *Manage Server*. Do the same for `/7dtd` if you like, but keep `/7dtd status`, `players`, `info` and `slap` open for everyone (those are fine for all).
+2. **Admin role.** Give only trusted people the bot's admin role (`/bot admin-role`). They can kick, ban, restart and use the console.
+3. **Channels.** Keep the **console** and **shell** channels private (only admins / you). The **chat** channel can be public.
+4. **Slow mode** on the chat channel (Edit Channel → Slowmode, 5 seconds) keeps the game chat readable when it's busy.
+5. A channel like `#bot-commands` for `/lol` and `/7dtd status` keeps the rest of the server tidy.

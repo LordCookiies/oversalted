@@ -32,6 +32,7 @@ import shutil
 import signal
 import sys
 import time
+import types
 from typing import Optional
 
 import discord
@@ -39,7 +40,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.4.0"
+BOT_VERSION = "2.5.0"
 
 # --------------------------------------------------------------------------- config
 
@@ -86,8 +87,8 @@ class Config:
         self.console_colors = get("CONSOLE_COLORS", "true").lower() not in ("0", "false", "no")
         self.chat_format = get("CHAT_FORMAT", "[5865F2][Discord][-] {name}: {message}")
         self.relay_all_chat = get("RELAY_ALL_CHAT", "false").lower() in ("1", "true", "yes")
-        # SHARED_BOT=true: the token is also used by another bot program -> don't touch the bot's status text
-        self.shared_bot = get("SHARED_BOT", "false").lower() in ("1", "true", "yes")
+        # SHARED_BOT=true (read by the installer only): the token is also used by another bot program.
+        # Commands are always added without touching the other program's commands.
         self.command_name = get("COMMAND_NAME", "7dtd").lower()      # game commands: /7dtd ...
         self.bot_command = get("BOT_COMMAND", "bot").lower()          # general: /bot settings, /bot update ...
         self.help_command = get("HELP_COMMAND", "help").lower()       # /help
@@ -143,6 +144,13 @@ class Config:
         # the bot's status line in the member list: a new server fact or stat every STATUS_MINUTES
         self.status_facts = get_bool("STATUS_FACTS", True)
         self.status_minutes = max(5.0, get_float("STATUS_MINUTES", 60))
+        # League of Legends (/lol). Champion/item/team commands work without a key; profiles, ranks and live
+        # games need a Riot API key from developer.riotgames.com
+        self.lol_enabled = get_bool("LOL_ENABLED", True)
+        self.lol_command = get("LOL_COMMAND", "lol").lower()
+        self.riot_key = get("RIOT_API_KEY")
+        self.lol_region = get("LOL_REGION", "euw1").lower()
+        self.lol_language = get("LOL_LANGUAGE", "en_US")
 
     def save(self, key, value):
         """Write KEY=value into the config file (replacing an existing line)."""

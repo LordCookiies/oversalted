@@ -533,7 +533,7 @@ EOF
   if [[ -z ${SHARED_BOT+x} ]]; then
     if yesno "Is this the token of a bot you ALREADY run somewhere else (your existing bot)?" N; then SHARED_BOT=true; else SHARED_BOT=false; fi
   fi
-  [[ $SHARED_BOT == true ]] && ok "Shared bot: your other bot keeps working and keeps its own commands and status"
+  [[ $SHARED_BOT == true ]] && ok "Shared bot: your other bot keeps working and keeps its own commands"
 
   echo "   Channels can also be picked later in Discord with: /7dtd setup console / chat and /bot shell"
   ask_id CONSOLE_CHANNEL_ID "Channel ID for the server CONSOLE (admins only, Enter = later)" optional
@@ -829,7 +829,7 @@ harden_game_service
 if ! grep -q '^BACKUP_HOURS=' "$APP_DIR/config.env"; then
   cat >>"$APP_DIR/config.env" <<'EOF'
 
-# World backups: every N hours (only when someone played), how many to keep, upload to the backups channel
+# World backups: every N hours, how many to keep, upload to the backups channel
 BACKUP_HOURS=6
 BACKUP_KEEP=8
 BACKUP_UPLOAD=true
@@ -837,6 +837,17 @@ BACKUP_UPLOAD=true
 AUTO_REPAIR=true
 # Claude explains problems (/7dtd diagnose). Paste an API key from console.anthropic.com, then restart the bot
 ANTHROPIC_API_KEY=
+EOF
+fi
+if ! grep -q '^RIOT_API_KEY=' "$APP_DIR/config.env"; then
+  cat >>"$APP_DIR/config.env" <<'EOF'
+
+# League of Legends (/lol). Champion, item, teams and patch commands work without a key.
+# For /lol profile, live, rotation and leaderboard: a key from developer.riotgames.com, then restart the bot
+RIOT_API_KEY=
+# Your server: euw1, eun1, na1, kr, br1, la1, la2, oc1, tr1, ru, jp1, ph2, sg2, th2, tw2, vn2, me1
+LOL_REGION=euw1
+LOL_ENABLED=true
 EOF
 fi
 RUN_USER=root

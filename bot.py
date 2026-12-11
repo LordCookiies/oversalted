@@ -32,6 +32,7 @@ import shutil
 import signal
 import sys
 import time
+import types
 from typing import Optional
 
 import discord
@@ -39,7 +40,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.4.0"
+BOT_VERSION = "2.5.0"
 
 # --------------------------------------------------------------------------- config
 
@@ -86,8 +87,8 @@ class Config:
         self.console_colors = get("CONSOLE_COLORS", "true").lower() not in ("0", "false", "no")
         self.chat_format = get("CHAT_FORMAT", "[5865F2][Discord][-] {name}: {message}")
         self.relay_all_chat = get("RELAY_ALL_CHAT", "false").lower() in ("1", "true", "yes")
-        # SHARED_BOT=true: the token is also used by another bot program -> don't touch the bot's status text
-        self.shared_bot = get("SHARED_BOT", "false").lower() in ("1", "true", "yes")
+        # SHARED_BOT=true (read by the installer only): the token is also used by another bot program.
+        # Commands are always added without touching the other program's commands.
         self.command_name = get("COMMAND_NAME", "7dtd").lower()      # game commands: /7dtd ...
         self.bot_command = get("BOT_COMMAND", "bot").lower()          # general: /bot settings, /bot update ...
         self.help_command = get("HELP_COMMAND", "help").lower()       # /help
@@ -143,6 +144,13 @@ class Config:
         # the bot's status line in the member list: a new server fact or stat every STATUS_MINUTES
         self.status_facts = get_bool("STATUS_FACTS", True)
         self.status_minutes = max(5.0, get_float("STATUS_MINUTES", 60))
+        # League of Legends (/lol). Champion/item/team commands work without a key; profiles, ranks and live
+        # games need a Riot API key from developer.riotgames.com
+        self.lol_enabled = get_bool("LOL_ENABLED", True)
+        self.lol_command = get("LOL_COMMAND", "lol").lower()
+        self.riot_key = get("RIOT_API_KEY")
+        self.lol_region = get("LOL_REGION", "euw1").lower()
+        self.lol_language = get("LOL_LANGUAGE", "en_US")
 
     def save(self, key, value):
         """Write KEY=value into the config file (replacing an existing line)."""
@@ -1821,6 +1829,9 @@ class Bridge(discord.Client):
         super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
         self.cfg = cfg
         self.tree = app_commands.CommandTree(self)
+        self.tree.on_error = self.on_command_error
+        self._cache = {}             # key -> (time, value): shared answers so many players don't flood the console
+        self._chat_times = {}        # user id -> recent chat message times (spam limit for the chat relay)
         self.telnet = TelnetClient(
             cfg.telnet_host, cfg.telnet_port, cfg.telnet_password, self.on_game_line, self.on_telnet_state
         )
@@ -2246,9 +2257,49 @@ class Bridge(discord.Client):
                     log.warning("Update check failed", exc_info=True)
             await asyncio.sleep(max(hours, 0.5) * 3600)
 
+    async def cached(self, key, max_age, make):
+        """Reuse a recent answer: with 100+ users, the same question shouldn't hit the game console 100 times."""
+        hit = self._cache.get(key)
+        if hit and time.monotonic() - hit[0] < max_age:
+            return hit[1]
+        value = await make()
+        self._cache[key] = (time.monotonic(), value)
+        return value
+
+    async def console_lines_cached(self, command, max_age=10):
+        return await self.cached(("console", command), max_age,
+                                 lambda: self.telnet.run_command(command, quiet=True))
+
+    async def on_command_error(self, inter, error):
+        """One friendly answer for any command that fails, instead of Discord's 'The application did not respond'."""
+        if isinstance(error, app_commands.CommandOnCooldown):
+            text, title = "Slow down a bit: try again in %d seconds." % (error.retry_after + 1), "Cooldown"
+        elif isinstance(error, app_commands.CheckFailure):
+            text, title = "You can't use this command here.", "No permission"
+        else:
+            original = getattr(error, "original", error)
+            log.error("Command /%s failed", getattr(inter.command, "qualified_name", "?"), exc_info=original)
+            text, title = "Something went wrong while running that command. The admins can see the details in " \
+                          "the bot's log.", "Command failed"
+        try:
+            if inter.response.is_done():
+                await inter.followup.send(embed=err_embed(text, title), ephemeral=True)
+            else:
+                await inter.response.send_message(embed=err_embed(text, title), ephemeral=True)
+        except discord.HTTPException:
+            pass
+
     async def game_version(self):
         if not self.telnet.connected:
             return None
+        hit = self._cache.get("version")
+        if hit and time.monotonic() - hit[0] < 600:
+            return hit[1]
+        version = await self._read_version()
+        self._cache["version"] = (time.monotonic(), version)
+        return version
+
+    async def _read_version(self):
         for line in await self.telnet.run_command("version", quiet=True):
             m = VERSION_RE.search(line)
             if m:
@@ -3008,13 +3059,36 @@ class Bridge(discord.Client):
             await message.add_reaction("❌")
             await message.reply(embed=err_embed("The game server console is not connected right now.", "Server offline"))
 
+    CHAT_LIMIT = (5, 15)          # at most 5 messages per 15 seconds per person into the game
+    GAME_TAGS_RE = re.compile(r"\[[^\[\]]{0,24}\]")   # [ff0000] colours, [-], [b], [url=…] … in game chat
+
+    def chat_allowed(self, user_id):
+        n, seconds = self.CHAT_LIMIT
+        now = time.monotonic()
+        recent = [t for t in self._chat_times.get(user_id, []) if now - t < seconds]
+        if len(recent) >= n:
+            self._chat_times[user_id] = recent
+            return False
+        recent.append(now)
+        self._chat_times[user_id] = recent
+        if len(self._chat_times) > 2000:            # forget people who stopped chatting
+            self._chat_times = {k: v for k, v in self._chat_times.items() if v and now - v[-1] < seconds}
+        return True
+
     async def handle_chat_input(self, message):
-        text = " ".join(message.clean_content.split())
+        text = " ".join(self.GAME_TAGS_RE.sub("", message.clean_content).split())
         if message.attachments:
-            text = (text + " [attachment]").strip()
+            text = (text + " (attachment)").strip()
         if not text:
             return
-        line = self.cfg.chat_format.replace("{name}", message.author.display_name).replace("{message}", text)
+        if not self.chat_allowed(message.author.id):
+            try:
+                await message.add_reaction("\u23F3")      # too fast: not sent to the game
+            except discord.HTTPException:
+                pass
+            return
+        name = " ".join(self.GAME_TAGS_RE.sub("", message.author.display_name).split())[:32] or "someone"
+        line = self.cfg.chat_format.replace("{name}", name).replace("{message}", text[:300])
         line = line.replace('"', "''")[:400]
         try:
             await self.telnet.send('say "%s"' % line)
@@ -3061,16 +3135,17 @@ def shell_help_embed():
         "`apt-get install -y …`\n"
         "• Each result shows **✔ exit 0** (success) or **✖ exit N** and the current folder"
     ) % getpass.getuser())
-
-
 # --------------------------------------------------------------------------- slash commands
+# Command groups: /7dtd (the game server), /bot (the bot itself), /help, /lol (League of Legends).
+# Each area registers its own commands (files 6-9); the shared helpers live in the "kit" built here.
 
 
 def register_commands(bot):
     group = app_commands.Group(name=bot.cfg.command_name, description="Manage the 7 Days to Die server")
     setup = app_commands.Group(name="setup", description="Set up channels and permissions", parent=group)
     backup = app_commands.Group(name="backup", description="World backups", parent=group)
-    botg = app_commands.Group(name=bot.cfg.bot_command, description="Bot settings, permissions and updates")
+    botg = app_commands.Group(name=bot.cfg.bot_command, description="Bot settings, permissions and updates",
+                              default_permissions=discord.Permissions(manage_guild=True), guild_only=True)
     bot.tree.add_command(group)
     bot.tree.add_command(botg)
     N = bot.cfg.command_name
@@ -3128,6 +3203,60 @@ def register_commands(bot):
     def by(inter):
         return "by %s" % inter.user.display_name
 
+    # ---------------- setup (from Discord)
+    def missing_perms(ch):
+        perms = ch.permissions_for(ch.guild.me)
+        missing = [n for n, ok in (("View Channel", perms.view_channel), ("Send Messages", perms.send_messages),
+                                   ("Embed Links", perms.embed_links), ("Add Reactions", perms.add_reactions)) if not ok]
+        return ("\n\n⚠️ I'm missing these permissions there: **%s**" % ", ".join(missing)) if missing else ""
+
+    intros = {
+        "console_channel": ("\U0001F4DF Server console", "The live server log appears here.\n"
+                            "Admins can type any console command in this channel (e.g. `saveworld`, `say hi`). "
+                            "✅ means it was sent.\n\nColours: \U0001F7E2 chat · \U0001F535 game events · "
+                            "\U0001F7E3 commands · \U0001F7E1 warnings · \U0001F534 errors"),
+        "chat_channel": ("\U0001F4AC Game chat", "In-game chat, joins, leaves and deaths show up here.\n"
+                         "Type here to talk to the players in game."),
+    }
+
+    async def set_channel(inter, key, attr, channel, label):
+        others = {"console_channel": "console", "chat_channel": "chat", "shell_channel": "shell"}
+        if channel:
+            for other_attr, other_label in others.items():
+                if other_attr != attr and getattr(bot.cfg, other_attr) == channel.id:
+                    await inter.response.send_message(embed=err_embed(
+                        "%s is already the **%s** channel. Use a different channel." % (channel.mention, other_label)),
+                        ephemeral=True)
+                    return False
+        value = channel.id if channel else 0
+        setattr(bot.cfg, attr, value)
+        bot.cfg.save(key, value or "")
+        if channel:
+            await inter.response.send_message(embed=ok_embed("%s channel set" % label, "Now using %s%s" % (
+                channel.mention, missing_perms(channel))))
+            if attr in intros:
+                try:
+                    await channel.send(embed=info_embed(*intros[attr]))
+                except discord.HTTPException:
+                    pass
+        else:
+            await inter.response.send_message(embed=ok_embed("%s channel turned off" % label))
+        return True
+
+    k = types.SimpleNamespace(
+        group=group, setup=setup, backup=backup, botg=botg, N=N, B=B, require=require, require_admin=require_admin,
+        need_server=need_server, by=by, player_autocomplete=player_autocomplete,
+        creature_autocomplete=creature_autocomplete, banned_autocomplete=banned_autocomplete,
+        set_channel=set_channel, missing_perms=missing_perms)
+    register_7dtd(bot, k)
+    register_bot(bot, k)
+    register_lol(bot, k)
+    register_help(bot, k)     # last: it lists the commands registered above
+
+
+def register_help(bot, k):
+    N, B = k.N, k.B
+
     # ---------------- help
     # categories: (key, emoji, title, one-line summary, [command paths])
     H = bot.cfg.help_command
@@ -3153,8 +3282,14 @@ def register_commands(bot):
         ("setup", "\u2699", "Game server setup", "Console, chat, backups and info channels",
          g("setup console", "setup chat", "setup backups", "setup info")),
     ]
+    LC = bot.cfg.lol_command
+    LOL_CMDS = ["%s %s" % (LC, x) for x in ("champion", "item", "random", "teams", "patch", "profile", "live",
+                                             "rotation", "link", "leaderboard", "unlink-user")]
+    if bot.cfg.lol_enabled:
+        HELP_CATEGORIES.append(("lol", "\u2694", "League of Legends",
+                                "Champions, items, custom teams, ranks, live games, leaderboard", LOL_CMDS))
     OWNER_CMDS = set(g("backup restore"))
-    EVERYONE_CMDS = {H, "%s settings" % B} | set(g("status", "players", "info", "slap"))
+    EVERYONE_CMDS = {H, "%s settings" % B} | set(g("status", "players", "info", "slap")) | set(LOL_CMDS[:-1])
     GAME_CONSOLE = [
         ("saveworld", "save the world right now"),
         ("lp", "list players with position, level and ping"),
@@ -3215,18 +3350,29 @@ def register_commands(bot):
             e.add_field(name="\U0001F310 Join the server", inline=False, value="`%s` · port `%s`%s" % (
                 bot.cfg.server_address, props.get("ServerPort", "26900"),
                 " · password: `/%s info`" % N if props.get("ServerPassword") else ""))
+        added = []
+
+        def game_extras():        # the two 7DTD pages without commands, at the end of the 7DTD section
+            if added:
+                return
+            added.append(1)
+            e.add_field(name="\U0001F4BB Game console", value="Handy game commands for `/%s cmd`\n*%d commands*" % (
+                N, len(GAME_CONSOLE)))
+            e.add_field(name="\U0001F4E1 Channels & automatic", value="What the bot posts and does by itself")
         for key, emoji, title, summary, paths in HELP_CATEGORIES:
             if key == "info":
                 e.add_field(name="\u2501\u2501 \U0001F9DF 7 Days to Die server \u2501\u2501", inline=False,
                             value="Everything for the game server, under `/%s`" % N)
+            if key == "lol":
+                game_extras()
+                e.add_field(name="\u2501\u2501 \u2694 League of Legends \u2501\u2501", inline=False,
+                            value="Champions, teams and ranks, under `/%s`" % LC)
             have = [p for p in paths if p in cmds]
             mine = sum(1 for p in have if help_allowed(user, help_level(p)))
             e.add_field(name="%s %s" % (emoji, title),
                         value="%s\n*%d command%s%s*" % (summary, len(have), "" if len(have) == 1 else "s",
                                                        "" if mine == len(have) else ", %d for you" % mine))
-        e.add_field(name="\U0001F4BB Game console", value="Handy game commands for `/%s cmd`\n*%d commands*" % (
-            N, len(GAME_CONSOLE)))
-        e.add_field(name="\U0001F4E1 Channels & automatic", value="What the bot posts and does by itself")
+        game_extras()
         e.set_footer(text="\U0001F512 admins   \U0001F451 server owner   ·   bot v%s" % BOT_VERSION)
         return e
 
@@ -3314,35 +3460,48 @@ def register_commands(bot):
 
     bot.help_commands = help_commands
     bot.help_categories = HELP_CATEGORIES
+# --------------------------------------------------------------------------- /7dtd: the game server
+
+
+def register_7dtd(bot, k):
+    group, setup, backup, N = k.group, k.setup, k.backup, k.N
+    require, require_admin, need_server, by = k.require, k.require_admin, k.need_server, k.by
+    player_autocomplete, creature_autocomplete, banned_autocomplete, set_channel = k.player_autocomplete, k.creature_autocomplete, k.banned_autocomplete, k.set_channel
+    missing_perms = k.missing_perms
 
     # ---------------- info
     @group.command(name="status", description="Server status, in-game time and players online")
+    @app_commands.checks.cooldown(1, 10, key=lambda i: i.user.id)
     async def status(inter: discord.Interaction):
         await inter.response.defer()
         if not await need_server(inter):
             return
-        total, names = parse_players(await bot.telnet.run_command("lp", quiet=True))
-        day, clock = parse_time(await bot.telnet.run_command("gettime", quiet=True))
+        total, names = parse_players(await bot.console_lines_cached("lp"))
+        day, clock = parse_time(await bot.console_lines_cached("gettime"))
+        freq = int(xml_props(find_server_config(bot.cfg)).get("BloodMoonFrequency") or 7) or 7
         e = discord.Embed(title="\U0001F9DF 7 Days to Die server", color=GREEN)
         e.add_field(name="Status", value="\U0001F7E2 Online")
         e.add_field(name="Game time", value="\U0001F552 Day %s, %s" % (day, clock) if day else "unknown")
         if day:
-            e.add_field(name="Blood moon", value="\U0001F315 **TONIGHT!**" if day % 7 == 0
-                        else "in %d day(s)" % (7 - day % 7))
+            left = (freq - day % freq) % freq
+            e.add_field(name="Blood moon", value="\U0001F315 **TONIGHT!**" if left == 0
+                        else "in %d day%s" % (left, "" if left == 1 else "s"))
         version = await bot.game_version()
         if version:
             e.add_field(name="Version", value=esc(version))
-        e.add_field(name="Players (%d)" % total, value=esc(", ".join(names)) or "nobody online", inline=False)
-        e.set_footer(text="Blood moon assumes the default: every 7 days")
+        e.add_field(name="Players (%d)" % total, value=esc(", ".join(names))[:1000] or "nobody online", inline=False)
+        if bot.cfg.server_address:
+            e.set_footer(text="Join: %s" % bot.cfg.server_address)
         await inter.followup.send(embed=e)
 
     @group.command(name="players", description="List the players that are online")
+    @app_commands.checks.cooldown(1, 10, key=lambda i: i.user.id)
     async def players(inter: discord.Interaction):
         await inter.response.defer()
         if not await need_server(inter):
             return
-        total, names = parse_players(await bot.telnet.run_command("lp", quiet=True))
-        body = "\n".join("• " + esc(n) for n in names) or "Nobody is online right now."
+        total, names = parse_players(await bot.console_lines_cached("lp"))
+        body = "\n".join("• " + esc(n) for n in names)[:EMBED_TEXT_LIMIT] or "Nobody is online right now."
         await inter.followup.send(embed=info_embed("\U0001F465 %d player(s) online" % total, body))
 
     # ---------------- admin
@@ -3547,77 +3706,6 @@ def register_commands(bot):
         finally:
             bot.updating = False
         await report(result)
-
-    @botg.command(name="update", description="Update this bot to its newest version (server owner)")
-    @app_commands.describe(check_only="Only check, don't install",
-                           file="Optional: a new install.sh to install (instead of downloading it)")
-    async def bot_update(inter: discord.Interaction, check_only: bool = False,
-                         file: Optional[discord.Attachment] = None):
-        if not await require(inter, bot.is_owner, "to be the server owner"):
-            return
-        if bot.bot_updating:
-            await inter.response.send_message(embed=err_embed("A bot update is already running.", "Busy"), ephemeral=True)
-            return
-        if file is not None:
-            await inter.response.defer()
-            try:
-                script = (await file.read()).decode("utf-8")
-            except (discord.HTTPException, UnicodeDecodeError):
-                await inter.followup.send(embed=err_embed("Couldn't read that file.", "Update failed"))
-                return
-            m = re.search(r'^BOT_VERSION = "([\d.]+)"', script, re.M)
-            if not m:
-                await inter.followup.send(embed=err_embed("That doesn't look like this bot's `install.sh`.", "Wrong file"))
-                return
-            version = m.group(1)
-            if version_tuple(version) <= version_tuple(BOT_VERSION):
-                await inter.followup.send(embed=err_embed("That file is v%s and this bot is already v%s." % (
-                    version, BOT_VERSION), "Not newer"))
-                return
-            try:
-                await bot.install_bot_update(version, inter.channel_id or 0, script=script)
-            except Exception as ex:
-                log.exception("Bot update failed to start")
-                await inter.followup.send(embed=err_embed("The update didn't start: `%s`" % ex, "Update failed"))
-                return
-            await inter.followup.send(embed=embed(
-                "\U0001F504 Updating the bot: v%s → v%s" % (BOT_VERSION, version),
-                "Installing the file you uploaded. The bot restarts in about a minute and posts here when it's back. "
-                "If the new version doesn't start, the old one is put back automatically.", BLURPLE, footer=by(inter)))
-            return
-        if not bot.cfg.update_url:
-            await inter.response.send_message(embed=err_embed(
-                "No update address is set (`UPDATE_URL` in config.env).\n"
-                "You can also upload a new `install.sh` with the `file` option.", "Not set up"), ephemeral=True)
-            return
-        await inter.response.defer()
-        try:
-            latest, notes = await bot.check_bot_update()
-        except Exception as ex:
-            await inter.followup.send(embed=err_embed("Couldn't check for updates: `%s`" % ex, "Check failed"))
-            return
-        if version_tuple(latest) <= version_tuple(BOT_VERSION):
-            await inter.followup.send(embed=ok_embed("Bot is up to date", "Version **v%s**" % BOT_VERSION))
-            return
-        if check_only:
-            await inter.followup.send(embed=embed("\U0001F916 Bot update available", "v%s → **v%s**\n\n%s\n\n"
-                                                  "Run `/%s update` to install it." % (
-                                                      BOT_VERSION, latest, notes or "*(no notes)*", B), TEAL))
-            return
-        if bot.updating:
-            await inter.followup.send(embed=err_embed("The game is being updated; try again when that's done.", "Busy"))
-            return
-        try:
-            await bot.install_bot_update(latest, inter.channel_id or 0)
-        except Exception as ex:
-            log.exception("Bot update failed to start")
-            await inter.followup.send(embed=err_embed("The update didn't start: `%s`" % ex, "Update failed"))
-            return
-        await inter.followup.send(embed=embed(
-            "\U0001F504 Updating the bot: v%s → v%s" % (BOT_VERSION, latest),
-            "%s\n\nThe bot restarts in about a minute and posts here when it's back. "
-            "If the new version doesn't start, the old one is put back automatically." % (notes or ""),
-            BLURPLE, footer=by(inter)))
 
     # ---------------- world: repair, diagnose, backups, info
     @group.command(name="repair", description="Fix a server that's stuck while starting: repairs damaged world files (admin)")
@@ -3838,46 +3926,6 @@ def register_commands(bot):
         await inter.followup.send(embed=embed("%s Skipped to %s" % (icon, to.value), "Now: **Day %d, %02d:00**" % (new_day, new_hour),
                                               YELLOW if to.value == "morning" else DARK, output=out, footer=by(inter)))
 
-    # ---------------- setup (from Discord)
-    def missing_perms(ch):
-        perms = ch.permissions_for(ch.guild.me)
-        missing = [n for n, ok in (("View Channel", perms.view_channel), ("Send Messages", perms.send_messages),
-                                   ("Embed Links", perms.embed_links), ("Add Reactions", perms.add_reactions)) if not ok]
-        return ("\n\n⚠️ I'm missing these permissions there: **%s**" % ", ".join(missing)) if missing else ""
-
-    intros = {
-        "console_channel": ("\U0001F4DF Server console", "The live server log appears here.\n"
-                            "Admins can type any console command in this channel (e.g. `saveworld`, `say hi`). "
-                            "✅ means it was sent.\n\nColours: \U0001F7E2 chat · \U0001F535 game events · "
-                            "\U0001F7E3 commands · \U0001F7E1 warnings · \U0001F534 errors"),
-        "chat_channel": ("\U0001F4AC Game chat", "In-game chat, joins, leaves and deaths show up here.\n"
-                         "Type here to talk to the players in game."),
-    }
-
-    async def set_channel(inter, key, attr, channel, label):
-        others = {"console_channel": "console", "chat_channel": "chat", "shell_channel": "shell"}
-        if channel:
-            for other_attr, other_label in others.items():
-                if other_attr != attr and getattr(bot.cfg, other_attr) == channel.id:
-                    await inter.response.send_message(embed=err_embed(
-                        "%s is already the **%s** channel. Use a different channel." % (channel.mention, other_label)),
-                        ephemeral=True)
-                    return False
-        value = channel.id if channel else 0
-        setattr(bot.cfg, attr, value)
-        bot.cfg.save(key, value or "")
-        if channel:
-            await inter.response.send_message(embed=ok_embed("%s channel set" % label, "Now using %s%s" % (
-                channel.mention, missing_perms(channel))))
-            if attr in intros:
-                try:
-                    await channel.send(embed=info_embed(*intros[attr]))
-                except discord.HTTPException:
-                    pass
-        else:
-            await inter.response.send_message(embed=ok_embed("%s channel turned off" % label))
-        return True
-
     @setup.command(name="console", description="Choose the channel for the live server console (leave empty = off)")
     async def setup_console(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None):
         if await require(inter, bot.is_setup_admin, "Administrator permission"):
@@ -3887,6 +3935,140 @@ def register_commands(bot):
     async def setup_chat(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None):
         if await require(inter, bot.is_setup_admin, "Administrator permission"):
             await set_channel(inter, "CHAT_CHANNEL_ID", "chat_channel", channel, "Chat")
+
+    @setup.command(name="backups", description="Choose the channel where world backups are posted (empty = off)")
+    @app_commands.describe(channel="Channel for backup reports and files", upload="Also upload the backup files when they fit")
+    async def setup_backups(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None,
+                            upload: Optional[bool] = None):
+        if not await require(inter, bot.is_setup_admin, "Administrator permission"):
+            return
+        if upload is not None:
+            bot.cfg.backup_upload = upload
+            bot.cfg.save("BACKUP_UPLOAD", "true" if upload else "false")
+        bot.cfg.backup_channel = channel.id if channel else 0
+        bot.cfg.save("BACKUP_CHANNEL_ID", channel.id if channel else "")
+        if not channel:
+            await inter.response.send_message(embed=ok_embed("Backup channel turned off",
+                                                             "Backups are still made and kept on the server."))
+            return
+        await inter.response.send_message(embed=ok_embed("Backup channel set", (
+            "World backups are posted in %s%s.\nThe server keeps them too: every %sh (when someone played), "
+            "the newest %d plus one per day for a week.%s") % (
+            channel.mention, " with the files when they fit" if bot.cfg.backup_upload else "",
+            bot.cfg.backup_hours, bot.cfg.backup_keep, missing_perms(channel))))
+
+    @setup.command(name="info", description="Show a live server info display in a channel (empty = off)")
+    @app_commands.describe(channel="Channel for the display (one message that updates every minute)",
+                           address="The address players connect to, e.g. play.example.com",
+                           show_password="Show the server password in the display")
+    async def setup_info(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None,
+                         address: Optional[str] = None, show_password: Optional[bool] = None):
+        if not await require(inter, bot.is_setup_admin, "Administrator permission"):
+            return
+        c = bot.cfg
+        if address is not None:
+            c.server_address = address.strip()
+            c.save("SERVER_ADDRESS", c.server_address)
+        if show_password is not None:
+            c.show_password = show_password
+            c.save("SHOW_PASSWORD", "true" if show_password else "false")
+        if channel is None:
+            if address is None and show_password is None:
+                c.info_channel, c.info_message = 0, 0
+                c.save("INFO_CHANNEL_ID", "")
+                c.save("INFO_MESSAGE_ID", "")
+                await inter.response.send_message(embed=ok_embed("Info display turned off"))
+            else:
+                await inter.response.send_message(embed=ok_embed("Info display updated"))
+                await bot.refresh_info()
+            return
+        if channel.id != c.info_channel:
+            c.info_channel, c.info_message = channel.id, 0
+            c.save("INFO_CHANNEL_ID", channel.id)
+            c.save("INFO_MESSAGE_ID", "")
+        warn = ""
+        if c.show_password and xml_props(find_server_config(c)).get("ServerPassword"):
+            warn = "\n\n\U0001F511 The server password is shown there: everyone who can see %s can read it." % channel.mention
+        await inter.response.send_message(embed=ok_embed("Info display set", "It's in %s and updates every minute.%s%s" % (
+            channel.mention, warn, missing_perms(channel))))
+        await bot.refresh_info()
+# --------------------------------------------------------------------------- /bot: the bot itself
+
+
+def register_bot(bot, k):
+    botg, B, require, by = k.botg, k.B, k.require, k.by
+    set_channel = k.set_channel
+
+    @botg.command(name="update", description="Update this bot to its newest version (server owner)")
+    @app_commands.describe(check_only="Only check, don't install",
+                           file="Optional: a new install.sh to install (instead of downloading it)")
+    async def bot_update(inter: discord.Interaction, check_only: bool = False,
+                         file: Optional[discord.Attachment] = None):
+        if not await require(inter, bot.is_owner, "to be the server owner"):
+            return
+        if bot.bot_updating:
+            await inter.response.send_message(embed=err_embed("A bot update is already running.", "Busy"), ephemeral=True)
+            return
+        if file is not None:
+            await inter.response.defer()
+            try:
+                script = (await file.read()).decode("utf-8")
+            except (discord.HTTPException, UnicodeDecodeError):
+                await inter.followup.send(embed=err_embed("Couldn't read that file.", "Update failed"))
+                return
+            m = re.search(r'^BOT_VERSION = "([\d.]+)"', script, re.M)
+            if not m:
+                await inter.followup.send(embed=err_embed("That doesn't look like this bot's `install.sh`.", "Wrong file"))
+                return
+            version = m.group(1)
+            if version_tuple(version) <= version_tuple(BOT_VERSION):
+                await inter.followup.send(embed=err_embed("That file is v%s and this bot is already v%s." % (
+                    version, BOT_VERSION), "Not newer"))
+                return
+            try:
+                await bot.install_bot_update(version, inter.channel_id or 0, script=script)
+            except Exception as ex:
+                log.exception("Bot update failed to start")
+                await inter.followup.send(embed=err_embed("The update didn't start: `%s`" % ex, "Update failed"))
+                return
+            await inter.followup.send(embed=embed(
+                "\U0001F504 Updating the bot: v%s → v%s" % (BOT_VERSION, version),
+                "Installing the file you uploaded. The bot restarts in about a minute and posts here when it's back. "
+                "If the new version doesn't start, the old one is put back automatically.", BLURPLE, footer=by(inter)))
+            return
+        if not bot.cfg.update_url:
+            await inter.response.send_message(embed=err_embed(
+                "No update address is set (`UPDATE_URL` in config.env).\n"
+                "You can also upload a new `install.sh` with the `file` option.", "Not set up"), ephemeral=True)
+            return
+        await inter.response.defer()
+        try:
+            latest, notes = await bot.check_bot_update()
+        except Exception as ex:
+            await inter.followup.send(embed=err_embed("Couldn't check for updates: `%s`" % ex, "Check failed"))
+            return
+        if version_tuple(latest) <= version_tuple(BOT_VERSION):
+            await inter.followup.send(embed=ok_embed("Bot is up to date", "Version **v%s**" % BOT_VERSION))
+            return
+        if check_only:
+            await inter.followup.send(embed=embed("\U0001F916 Bot update available", "v%s → **v%s**\n\n%s\n\n"
+                                                  "Run `/%s update` to install it." % (
+                                                      BOT_VERSION, latest, notes or "*(no notes)*", B), TEAL))
+            return
+        if bot.updating:
+            await inter.followup.send(embed=err_embed("The game is being updated; try again when that's done.", "Busy"))
+            return
+        try:
+            await bot.install_bot_update(latest, inter.channel_id or 0)
+        except Exception as ex:
+            log.exception("Bot update failed to start")
+            await inter.followup.send(embed=err_embed("The update didn't start: `%s`" % ex, "Update failed"))
+            return
+        await inter.followup.send(embed=embed(
+            "\U0001F504 Updating the bot: v%s → v%s" % (BOT_VERSION, latest),
+            "%s\n\nThe bot restarts in about a minute and posts here when it's back. "
+            "If the new version doesn't start, the old one is put back automatically." % (notes or ""),
+            BLURPLE, footer=by(inter)))
 
     @botg.command(name="shell", description="Choose the PRIVATE channel for the server shell (owner only, empty = off)")
     async def setup_shell(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None):
@@ -3950,63 +4132,6 @@ def register_commands(bot):
             c.telnet_host, c.telnet_port))
         await inter.response.send_message(embed=e, ephemeral=True)
 
-    @setup.command(name="backups", description="Choose the channel where world backups are posted (empty = off)")
-    @app_commands.describe(channel="Channel for backup reports and files", upload="Also upload the backup files when they fit")
-    async def setup_backups(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None,
-                            upload: Optional[bool] = None):
-        if not await require(inter, bot.is_setup_admin, "Administrator permission"):
-            return
-        if upload is not None:
-            bot.cfg.backup_upload = upload
-            bot.cfg.save("BACKUP_UPLOAD", "true" if upload else "false")
-        bot.cfg.backup_channel = channel.id if channel else 0
-        bot.cfg.save("BACKUP_CHANNEL_ID", channel.id if channel else "")
-        if not channel:
-            await inter.response.send_message(embed=ok_embed("Backup channel turned off",
-                                                             "Backups are still made and kept on the server."))
-            return
-        await inter.response.send_message(embed=ok_embed("Backup channel set", (
-            "World backups are posted in %s%s.\nThe server keeps them too: every %sh (when someone played), "
-            "the newest %d plus one per day for a week.%s") % (
-            channel.mention, " with the files when they fit" if bot.cfg.backup_upload else "",
-            bot.cfg.backup_hours, bot.cfg.backup_keep, missing_perms(channel))))
-
-    @setup.command(name="info", description="Show a live server info display in a channel (empty = off)")
-    @app_commands.describe(channel="Channel for the display (one message that updates every minute)",
-                           address="The address players connect to, e.g. play.example.com",
-                           show_password="Show the server password in the display")
-    async def setup_info(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None,
-                         address: Optional[str] = None, show_password: Optional[bool] = None):
-        if not await require(inter, bot.is_setup_admin, "Administrator permission"):
-            return
-        c = bot.cfg
-        if address is not None:
-            c.server_address = address.strip()
-            c.save("SERVER_ADDRESS", c.server_address)
-        if show_password is not None:
-            c.show_password = show_password
-            c.save("SHOW_PASSWORD", "true" if show_password else "false")
-        if channel is None:
-            if address is None and show_password is None:
-                c.info_channel, c.info_message = 0, 0
-                c.save("INFO_CHANNEL_ID", "")
-                c.save("INFO_MESSAGE_ID", "")
-                await inter.response.send_message(embed=ok_embed("Info display turned off"))
-            else:
-                await inter.response.send_message(embed=ok_embed("Info display updated"))
-                await bot.refresh_info()
-            return
-        if channel.id != c.info_channel:
-            c.info_channel, c.info_message = channel.id, 0
-            c.save("INFO_CHANNEL_ID", channel.id)
-            c.save("INFO_MESSAGE_ID", "")
-        warn = ""
-        if c.show_password and xml_props(find_server_config(c)).get("ServerPassword"):
-            warn = "\n\n\U0001F511 The server password is shown there: everyone who can see %s can read it." % channel.mention
-        await inter.response.send_message(embed=ok_embed("Info display set", "It's in %s and updates every minute.%s%s" % (
-            channel.mention, warn, missing_perms(channel))))
-        await bot.refresh_info()
-
     @botg.command(name="status-line", description="The bot's status line: a new server fact or stat every so often")
     @app_commands.describe(enabled="Show server facts and stats in the bot's status",
                            minutes="Minutes between new facts (5-1440, default 60)")
@@ -4030,8 +4155,678 @@ def register_commands(bot):
             "The bot's status shows a new server fact or stat every **%d minutes**, "
             "and the server state when it's offline or starting.\nNow showing: *%s*") % (
             c.status_minutes, bot._status_text or "the server state")))
+# --------------------------------------------------------------------------- /lol: League of Legends
+# Game data (champions, items, patch) comes from Riot's public Data Dragon: no key needed.
+# Player data (profile, rank, live game, rotation, leaderboard) needs RIOT_API_KEY.
+
+DDRAGON = "https://ddragon.leagueoflegends.com"
+LOL_PLATFORMS = {  # platform -> (regional routing, friendly name)
+    "euw1": ("europe", "EU West"), "eun1": ("europe", "EU Nordic & East"), "tr1": ("europe", "Turkey"),
+    "ru": ("europe", "Russia"), "me1": ("europe", "Middle East"), "na1": ("americas", "North America"),
+    "br1": ("americas", "Brazil"), "la1": ("americas", "LAN"), "la2": ("americas", "LAS"),
+    "kr": ("asia", "Korea"), "jp1": ("asia", "Japan"), "oc1": ("sea", "Oceania"), "sg2": ("sea", "Singapore"),
+    "ph2": ("sea", "Philippines"), "th2": ("sea", "Thailand"), "tw2": ("sea", "Taiwan"), "vn2": ("sea", "Vietnam"),
+}
+LOL_ROLES = ["Top", "Jungle", "Mid", "ADC", "Support"]
+LOL_CLASSES = ["Assassin", "Fighter", "Mage", "Marksman", "Support", "Tank"]
+LOL_TIERS = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER", "GRANDMASTER",
+             "CHALLENGER"]
+LOL_TIER_EMOJI = {"IRON": "⚫", "BRONZE": "\U0001F7E4", "SILVER": "⚪", "GOLD": "\U0001F7E1",
+                  "PLATINUM": "\U0001F7E2", "EMERALD": "\U0001F49A", "DIAMOND": "\U0001F48E", "MASTER": "\U0001F7E3",
+                  "GRANDMASTER": "\U0001F534", "CHALLENGER": "\U0001F3C6"}
+LOL_QUEUES = {400: "Normal Draft", 420: "Ranked Solo/Duo", 430: "Normal Blind", 440: "Ranked Flex", 450: "ARAM",
+              480: "Swiftplay", 490: "Quickplay", 700: "Clash", 900: "ARURF", 1700: "Arena", 1900: "URF"}
+LOL_GOLD = 0xC8AA6E
+OPGG_REGION = {"euw1": "euw", "eun1": "eune", "na1": "na", "kr": "kr", "br1": "br", "jp1": "jp", "la1": "lan",
+               "la2": "las", "oc1": "oce", "tr1": "tr", "ru": "ru", "me1": "me", "sg2": "sg", "ph2": "ph",
+               "th2": "th", "tw2": "tw", "vn2": "vn"}
+HTML_TAG_RE = re.compile(r"<br\s*/?>|<[^>]+>")
+RIOT_ID_RE = re.compile(r"^\s*(.{3,16}?)\s*#\s*([A-Za-z0-9]{2,5})\s*$")
 
 
+class RiotError(Exception):
+    def __init__(self, status, text):
+        super().__init__(text)
+        self.status = status
+
+
+def lol_text(html, limit=None):
+    """Data Dragon descriptions are HTML: make them plain Discord text."""
+    text = HTML_TAG_RE.sub(lambda m: "\n" if m.group(0).lower().startswith("<br") else "", html or "")
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if limit and len(text) > limit:
+        text = text[:limit - 1].rsplit(" ", 1)[0] + "…"
+    return text
+
+
+def lol_rank(entry):
+    if not entry:
+        return "Unranked"
+    tier = entry["tier"]
+    division = "" if tier in ("MASTER", "GRANDMASTER", "CHALLENGER") else " " + entry.get("rank", "")
+    games = entry.get("wins", 0) + entry.get("losses", 0)
+    wr = " · %d%% WR" % round(100 * entry["wins"] / games) if games else ""
+    return "%s **%s%s** · %d LP%s · %dW %dL" % (LOL_TIER_EMOJI.get(tier, ""), tier.title(), division,
+                                                 entry.get("leaguePoints", 0), wr, entry.get("wins", 0),
+                                                 entry.get("losses", 0))
+
+
+def lol_rank_score(entry):
+    """Sortable number for a ranked entry (higher = better)."""
+    if not entry:
+        return -1
+    div = {"IV": 0, "III": 1, "II": 2, "I": 3}.get(entry.get("rank"), 0)
+    return LOL_TIERS.index(entry["tier"]) * 10000 + div * 1000 + entry.get("leaguePoints", 0)
+
+
+class LolData:
+    """Data Dragon (public) + Riot API (with a key), with caching and a rate limit."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.version = None
+        self.champions = {}          # lower-case name or id -> summary dict
+        self.by_key = {}             # numeric key -> summary dict
+        self.items = None
+        self._loaded_at = 0.0
+        self._details = {}
+        self._lock = asyncio.Lock()
+        self._riot_calls = collections.deque()
+        self._cache = {}
+        self.key_problem = None      # set when Riot says the key is wrong or expired
+
+    # ---- plain HTTP (in a thread, like the rest of the bot)
+    @staticmethod
+    def fetch_json(url, headers=None, timeout=15):
+        import urllib.error
+        import urllib.request
+
+        def get():
+            req = urllib.request.Request(url, headers=dict({"User-Agent": "7dtd-discord-bot"}, **(headers or {})))
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    return json.loads(r.read().decode("utf-8"))
+            except urllib.error.HTTPError as ex:
+                raise RiotError(ex.code, "HTTP %d" % ex.code) from None
+        return asyncio.get_running_loop().run_in_executor(None, get)
+
+    # ---- Data Dragon
+    async def load(self, force=False):
+        if self.champions and not force and time.time() - self._loaded_at < 6 * 3600:
+            return
+        async with self._lock:
+            if self.champions and not force and time.time() - self._loaded_at < 6 * 3600:
+                return
+            versions = await self.fetch_json(DDRAGON + "/api/versions.json")
+            version = versions[0]
+            data = await self.fetch_json("%s/cdn/%s/data/%s/champion.json" % (DDRAGON, version, self.cfg.lol_language))
+            champs, by_key = {}, {}
+            for c in data["data"].values():
+                champs[c["name"].lower()] = champs[c["id"].lower()] = c
+                by_key[str(c["key"])] = c
+            if version != self.version:
+                self._details, self.items = {}, None
+            self.version, self.champions, self.by_key, self._loaded_at = version, champs, by_key, time.time()
+
+    def champion_list(self):
+        return sorted({c["name"]: c for c in self.champions.values()}.values(), key=lambda c: c["name"])
+
+    def find_champion(self, text):
+        t = re.sub(r"[^a-z0-9]", "", (text or "").lower())
+        exact = [c for c in self.champion_list() if re.sub(r"[^a-z0-9]", "", c["name"].lower()) == t or
+                 c["id"].lower() == t]
+        if exact:
+            return exact[0]
+        starts = [c for c in self.champion_list() if re.sub(r"[^a-z0-9]", "", c["name"].lower()).startswith(t)]
+        return starts[0] if t and starts else None
+
+    async def champion(self, champ_id):
+        if champ_id not in self._details:
+            data = await self.fetch_json("%s/cdn/%s/data/%s/champion/%s.json" % (
+                DDRAGON, self.version, self.cfg.lol_language, champ_id))
+            self._details[champ_id] = data["data"][champ_id]
+        return self._details[champ_id]
+
+    async def load_items(self):
+        await self.load()
+        if self.items is None:
+            data = await self.fetch_json("%s/cdn/%s/data/%s/item.json" % (DDRAGON, self.version, self.cfg.lol_language))
+            items = {}
+            for iid, it in data["data"].items():
+                if not it.get("gold", {}).get("purchasable", True) or not it.get("maps", {}).get("11", True):
+                    continue              # not buyable on Summoner's Rift
+                it["id"] = iid
+                items.setdefault(it["name"].lower(), it)
+            self.items = items
+        return self.items
+
+    def icon(self, champ):
+        return "%s/cdn/%s/img/champion/%s" % (DDRAGON, self.version, champ["image"]["full"])
+
+    @staticmethod
+    def splash(champ_id, skin=0):
+        return "%s/cdn/img/champion/splash/%s_%d.jpg" % (DDRAGON, champ_id, skin)
+
+    # ---- Riot API (needs RIOT_API_KEY)
+    def platform(self, region=None):
+        p = (region or self.cfg.lol_region or "euw1").lower()
+        return p if p in LOL_PLATFORMS else "euw1"
+
+    async def _rate_limit(self):
+        """Personal/development keys allow 20 calls per second and 100 per 2 minutes: stay under that."""
+        while True:
+            now = time.monotonic()
+            while self._riot_calls and now - self._riot_calls[0] > 120:
+                self._riot_calls.popleft()
+            last_second = sum(1 for t in self._riot_calls if now - t < 1)
+            if len(self._riot_calls) < 95 and last_second < 18:
+                self._riot_calls.append(now)
+                return
+            if len(self._riot_calls) >= 95:
+                raise RiotError(429, "busy")
+            await asyncio.sleep(0.2)
+
+    async def riot(self, host, path, max_age=60):
+        if not self.cfg.riot_key:
+            raise RiotError(0, "no key")
+        url = "https://%s.api.riotgames.com%s" % (host, path)
+        hit = self._cache.get(url)
+        if hit and time.monotonic() - hit[0] < max_age:
+            return hit[1]
+        await self._rate_limit()
+        try:
+            data = await self.fetch_json(url, {"X-Riot-Token": self.cfg.riot_key})
+        except RiotError as ex:
+            if ex.status in (401, 403):
+                self.key_problem = time.time()
+            raise
+        self.key_problem = None
+        self._cache[url] = (time.monotonic(), data)
+        if len(self._cache) > 3000:
+            self._cache.clear()
+        return data
+
+    async def account(self, riot_id, region=None):
+        m = RIOT_ID_RE.match(riot_id or "")
+        if not m:
+            raise RiotError(400, "Use your Riot ID with the tag, like **Faker#KR1**.")
+        regional = LOL_PLATFORMS[self.platform(region)][0]
+        regional = "asia" if regional == "sea" else regional       # account-v1 isn't on the sea cluster
+        from urllib.parse import quote as q
+        return await self.riot(regional, "/riot/account/v1/accounts/by-riot-id/%s/%s" % (
+            q(m.group(1), safe=""), q(m.group(2), safe="")), max_age=3600)
+
+    async def ranked(self, puuid, region=None):
+        entries = await self.riot(self.platform(region), "/lol/league/v4/entries/by-puuid/%s" % puuid, max_age=300)
+        return {e.get("queueType"): e for e in entries}
+
+
+def register_lol(bot, k):
+    cfg = bot.cfg
+    if not cfg.lol_enabled:
+        return
+    require, by = k.require, k.by
+    lol = app_commands.Group(name=cfg.lol_command, description="League of Legends: champions, teams, ranks and more",
+                             guild_only=True)
+    bot.tree.add_command(lol)
+    bot.lol = data = LolData(cfg)
+    links_file = os.path.join(APP_DIR, "lol-links.json")
+    L = cfg.lol_command
+
+    def links():
+        try:
+            with open(links_file, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return {}
+
+    def save_links(d):
+        tmp = links_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+        os.replace(tmp, links_file)
+
+    def riot_problem(ex):
+        """A RiotError -> an embed that tells the user (and admins) what to do."""
+        if ex.status == 0:
+            return err_embed("This needs a Riot API key, and none is set up yet. Ask an admin: it's free at "
+                             "developer.riotgames.com, then `RIOT_API_KEY=` in the bot's config.env.",
+                             "Not set up")
+        if ex.status in (401, 403):
+            return err_embed("Riot didn't accept the bot's API key (development keys expire after 24 hours). "
+                             "An admin needs to put a new key in `RIOT_API_KEY=`.", "Riot key expired")
+        if ex.status == 404:
+            return err_embed("Riot couldn't find that. Check the Riot ID (name **and** #tag) and the region.",
+                             "Not found")
+        if ex.status == 429:
+            return err_embed("Lots of people are asking right now. Try again in a minute.", "⏳ Busy")
+        if ex.status == 400:
+            return err_embed(str(ex), "Riot ID needed")
+        return err_embed("Riot's servers didn't answer (%s). Try again in a moment." % ex, "Riot unavailable")
+
+    async def ensure_data(inter):
+        try:
+            await data.load()
+            return True
+        except Exception as ex:
+            log.warning("Data Dragon unavailable: %s", ex)
+            msg = err_embed("Couldn't reach Riot's game data right now. Try again in a moment.", "Riot unavailable")
+            if inter.response.is_done():
+                await inter.followup.send(embed=msg, ephemeral=True)
+            else:
+                await inter.response.send_message(embed=msg, ephemeral=True)
+            return False
+
+    async def champion_autocomplete(inter, current):
+        try:
+            await asyncio.wait_for(data.load(), 2.5)
+        except Exception:
+            return []
+        cur = re.sub(r"[^a-z0-9]", "", current.lower())
+        names = [c["name"] for c in data.champion_list()]
+        first = [n for n in names if re.sub(r"[^a-z0-9]", "", n.lower()).startswith(cur)]
+        rest = [n for n in names if cur in re.sub(r"[^a-z0-9]", "", n.lower()) and n not in first]
+        return [app_commands.Choice(name=n, value=n) for n in (first + rest)[:25]]
+
+    async def item_autocomplete(inter, current):
+        try:
+            items = await asyncio.wait_for(data.load_items(), 2.5)
+        except Exception:
+            return []
+        cur = current.lower()
+        names = sorted({it["name"] for it in items.values() if cur in it["name"].lower()})
+        return [app_commands.Choice(name=n[:100], value=n[:100]) for n in names[:25]]
+
+    region_choices = [app_commands.Choice(name="%s (%s)" % (v[1], p.upper()), value=p)
+                      for p, v in list(LOL_PLATFORMS.items())[:25]]
+
+    async def resolve_target(inter, riot_id, region):
+        """Riot ID typed, or the Riot ID the user linked. -> (account, platform) or None (already answered)."""
+        if not riot_id:
+            mine = links().get(str(inter.user.id))
+            if not mine:
+                await inter.followup.send(embed=err_embed(
+                    "Type a Riot ID (like **Faker#KR1**), or link yours once with `/%s link`." % L, "Who?"))
+                return None
+            riot_id, region = riot_id or mine["riot_id"], region or mine.get("region")
+        try:
+            account = await data.account(riot_id, region)
+        except RiotError as ex:
+            await inter.followup.send(embed=riot_problem(ex))
+            return None
+        return account, data.platform(region)
+
+    # ---------------- game data (no key needed)
+    @lol.command(name="champion", description="A champion's abilities, tips and build links")
+    @app_commands.describe(name="Champion name")
+    @app_commands.autocomplete(name=champion_autocomplete)
+    @app_commands.checks.cooldown(2, 10, key=lambda i: i.user.id)
+    async def champion(inter: discord.Interaction, name: str):
+        await inter.response.defer()
+        if not await ensure_data(inter):
+            return
+        c = data.find_champion(name)
+        if not c:
+            await inter.followup.send(embed=err_embed("No champion called **%s**." % esc(name), "Unknown champion"))
+            return
+        d = await data.champion(c["id"])
+        e = discord.Embed(title="%s, %s" % (d["name"], d["title"]), color=LOL_GOLD,
+                          description="*%s*" % lol_text(d.get("blurb"), 300))
+        e.set_thumbnail(url=data.icon(d))
+        info = d.get("info", {})
+        e.add_field(name="Class", value=" · ".join(d.get("tags", [])) or "?")
+        e.add_field(name="Difficulty", value="⭐" * max(1, round(info.get("difficulty", 0) / 2)) or "?")
+        e.add_field(name="Resource", value=d.get("partype") or "none")
+        p = d.get("passive", {})
+        lines = ["**Passive · %s**: %s" % (p.get("name", "?"), lol_text(p.get("description"), 180))]
+        for key, s in zip("QWER", d.get("spells", [])):
+            cd = "/".join(str(x).rstrip("0").rstrip(".") if isinstance(x, float) else str(x)
+                          for x in s.get("cooldown", [])[:5])
+            lines.append("**%s · %s**%s: %s" % (key, s.get("name", "?"), " (%ss)" % cd if cd else "",
+                                                lol_text(s.get("description"), 180)))
+        e.add_field(name="Abilities", value="\n".join(lines)[:1024], inline=False)
+        tips = d.get("allytips", [])[:2]
+        if tips:
+            e.add_field(name="\U0001F4A1 Tips", value="\n".join("• " + lol_text(t, 200) for t in tips)[:1024],
+                        inline=False)
+        against = d.get("enemytips", [])[:2]
+        if against:
+            e.add_field(name="⚔ Playing against", inline=False,
+                        value="\n".join("• " + lol_text(t, 200) for t in against)[:1024])
+        slug = re.sub(r"[^a-z0-9]", "", d["id"].lower())
+        e.add_field(name="\U0001F6E0 Builds & runes", inline=False, value=(
+            "[u.gg](https://u.gg/lol/champions/%s/build) · [op.gg](https://www.op.gg/champions/%s/build) · "
+            "[mobalytics](https://mobalytics.gg/lol/champions/%s/build)" % (slug, slug, slug)))
+        e.set_image(url=data.splash(d["id"]))
+        e.set_footer(text="Patch data %s" % data.version)
+        await inter.followup.send(embed=e)
+
+    @lol.command(name="item", description="What an item does and what it costs")
+    @app_commands.describe(name="Item name")
+    @app_commands.autocomplete(name=item_autocomplete)
+    @app_commands.checks.cooldown(2, 10, key=lambda i: i.user.id)
+    async def item(inter: discord.Interaction, name: str):
+        await inter.response.defer()
+        try:
+            items = await data.load_items()
+        except Exception:
+            await ensure_data(inter)
+            return
+        it = items.get(name.lower()) or next((v for n, v in items.items() if name.lower() in n), None)
+        if not it:
+            await inter.followup.send(embed=err_embed("No item called **%s**." % esc(name), "Unknown item"))
+            return
+        gold = it.get("gold", {})
+        e = discord.Embed(title=it["name"], color=LOL_GOLD, description=lol_text(it.get("description"), 1500))
+        e.set_thumbnail(url="%s/cdn/%s/img/item/%s.png" % (DDRAGON, data.version, it["id"]))
+        e.add_field(name="\U0001FA99 Cost", value="%d gold (sells for %d)" % (gold.get("total", 0), gold.get("sell", 0)))
+        by_id = {v["id"]: v["name"] for v in items.values()}
+        parts = [by_id[i] for i in it.get("from", []) if i in by_id]
+        if parts:
+            e.add_field(name="Built from", value=", ".join(parts)[:1024])
+        into = sorted({by_id[i] for i in it.get("into", []) if i in by_id})
+        if into:
+            e.add_field(name="Builds into", value=", ".join(into)[:1024], inline=False)
+        e.set_footer(text="Patch data %s" % data.version)
+        await inter.followup.send(embed=e)
+
+    @lol.command(name="patch", description="The current League of Legends patch")
+    async def patch(inter: discord.Interaction):
+        await inter.response.defer()
+        if not await ensure_data(inter):
+            return
+        await inter.followup.send(embed=discord.Embed(
+            title="\U0001F4DC Current patch", color=LOL_GOLD, description=(
+                "Game data version **%s** · %d champions\n\n"
+                "[Read the patch notes](https://www.leagueoflegends.com/en-us/news/tags/patch-notes/)") % (
+                data.version, len(data.champion_list()))))
+
+    @lol.command(name="random", description="Can't decide? Get a random champion (and lane)")
+    @app_commands.describe(champion_class="Only champions of this class", lane="Also pick a random lane")
+    @app_commands.choices(champion_class=[app_commands.Choice(name=c, value=c) for c in LOL_CLASSES])
+    async def random_champ(inter: discord.Interaction, champion_class: Optional[app_commands.Choice[str]] = None,
+                           lane: bool = False):
+        await inter.response.defer()
+        if not await ensure_data(inter):
+            return
+        pool = [c for c in data.champion_list() if not champion_class or champion_class.value in c.get("tags", [])]
+        c = random.choice(pool)
+        role = random.choice(LOL_ROLES) if lane else None
+        e = discord.Embed(title="\U0001F3B2 %s%s" % (c["name"], " · %s" % role if role else ""), color=LOL_GOLD,
+                          description="*%s*\n%s" % (c["title"], " · ".join(c.get("tags", []))))
+        e.set_thumbnail(url=data.icon(c))
+        e.set_footer(text="for %s · /%s champion %s for more" % (inter.user.display_name, L, c["name"]))
+        await inter.followup.send(embed=e)
+
+    # ---------------- team maker (customs with friends)
+    def make_teams(names, roles, champs):
+        names = names[:]
+        random.shuffle(names)
+        half = (len(names) + 1) // 2
+        teams = [names[:half], names[half:]]
+        pool = data.champion_list()[:]
+        random.shuffle(pool)
+        out = []
+        for team in teams:
+            lanes = random.sample(LOL_ROLES, len(LOL_ROLES)) if roles else []
+            rows = []
+            for i, n in enumerate(team):
+                extra = []
+                if roles:
+                    extra.append(lanes[i] if i < len(lanes) else "Fill")
+                if champs and data.champion_list():
+                    if not pool:  # more players than champions: start a new shuffled pool
+                        pool = random.sample(data.champion_list(), len(data.champion_list()))
+                    extra.append(pool.pop()["name"])
+                rows.append("**%s**%s" % (esc(n), " · " + " · ".join(extra) if extra else ""))
+            out.append(rows)
+        return out
+
+    class TeamsView(discord.ui.View):
+        def __init__(self, owner_id, names, roles, champs):
+            super().__init__(timeout=1800)
+            self.owner_id, self.names, self.roles, self.champs = owner_id, names, roles, champs
+
+        def render(self):
+            blue, red = make_teams(self.names, self.roles, self.champs)
+            e = discord.Embed(title="⚔ Custom game teams", color=LOL_GOLD,
+                              description="%d players%s%s" % (len(self.names), " · random lanes" if self.roles else "",
+                                                             " · random champions" if self.champs else ""))
+            e.add_field(name="\U0001F535 Blue team", value="\n".join(blue) or "-")
+            e.add_field(name="\U0001F534 Red team", value="\n".join(red) or "-")
+            e.set_footer(text="Press Reroll for new teams")
+            return e
+
+        @discord.ui.button(label="Reroll", emoji="\U0001F501", style=discord.ButtonStyle.secondary)
+        async def reroll(self, inter: discord.Interaction, button: discord.ui.Button):
+            if inter.user.id != self.owner_id and not bot.is_admin(inter.user):
+                await inter.response.send_message(embed=err_embed("Only the person who made these teams can reroll."),
+                                                  ephemeral=True)
+                return
+            await inter.response.edit_message(embed=self.render(), view=self)
+
+    @lol.command(name="teams", description="Split the people in your voice channel into two random teams")
+    @app_commands.describe(players="Names to use instead (comma separated); empty = everyone in your voice channel",
+                           lanes="Give everyone a random lane", champions="Give everyone a random champion")
+    async def teams(inter: discord.Interaction, players: Optional[str] = None, lanes: bool = True,
+                    champions: bool = False):
+        if players:
+            names = [n.strip() for n in players.split(",") if n.strip()]
+        else:
+            voice = getattr(getattr(inter.user, "voice", None), "channel", None)
+            if not voice:
+                await inter.response.send_message(embed=err_embed(
+                    "Join a voice channel first, or list the players: `players: Ann, Bob, Cas, …`", "Who's playing?"),
+                    ephemeral=True)
+                return
+            names = [m.display_name for m in voice.members if not m.bot]
+        names = list(dict.fromkeys(names))[:20]
+        if len(names) < 2:
+            await inter.response.send_message(embed=err_embed("You need at least 2 players for teams."),
+                                              ephemeral=True)
+            return
+        if champions:
+            await inter.response.defer()
+            if not await ensure_data(inter):
+                return
+        view = TeamsView(inter.user.id, names, lanes, champions)
+        if inter.response.is_done():
+            await inter.followup.send(embed=view.render(), view=view)
+        else:
+            await inter.response.send_message(embed=view.render(), view=view)
+
+    # ---------------- player data (Riot API key)
+    @lol.command(name="link", description="Link your Riot ID, so /lol profile and the leaderboard know you")
+    @app_commands.describe(riot_id="Your Riot ID with tag, like Faker#KR1 (empty = unlink)", region="Your server")
+    @app_commands.choices(region=region_choices)
+    async def link(inter: discord.Interaction, riot_id: Optional[str] = None,
+                   region: Optional[app_commands.Choice[str]] = None):
+        d = links()
+        if not riot_id:
+            d.pop(str(inter.user.id), None)
+            save_links(d)
+            await inter.response.send_message(embed=ok_embed("Riot ID unlinked"), ephemeral=True)
+            return
+        if not RIOT_ID_RE.match(riot_id):
+            await inter.response.send_message(embed=err_embed("Use your Riot ID with the tag, like **Faker#KR1**."),
+                                              ephemeral=True)
+            return
+        await inter.response.defer(ephemeral=True)
+        plat = region.value if region else cfg.lol_region
+        name = riot_id.strip()
+        if cfg.riot_key:
+            try:
+                acc = await data.account(riot_id, plat)
+                name = "%s#%s" % (acc["gameName"], acc["tagLine"])
+            except RiotError as ex:
+                await inter.followup.send(embed=riot_problem(ex), ephemeral=True)
+                return
+        d[str(inter.user.id)] = {"riot_id": name, "region": plat}
+        save_links(d)
+        await inter.followup.send(embed=ok_embed("Riot ID linked", "You're **%s** (%s). `/%s profile` now shows you, "
+                                                 "and you're on `/%s leaderboard`." % (
+                                                     esc(name), plat.upper(), L, L)), ephemeral=True)
+
+    @lol.command(name="profile", description="Rank, level, best champions and recent games of a player")
+    @app_commands.describe(riot_id="Riot ID like Faker#KR1 (empty = your linked one)", region="Their server")
+    @app_commands.choices(region=region_choices)
+    @app_commands.checks.cooldown(2, 20, key=lambda i: i.user.id)
+    async def profile(inter: discord.Interaction, riot_id: Optional[str] = None,
+                      region: Optional[app_commands.Choice[str]] = None):
+        await inter.response.defer()
+        target = await resolve_target(inter, riot_id, region.value if region else None)
+        if not target:
+            return
+        acc, plat = target
+        regional = LOL_PLATFORMS[plat][0]
+        try:
+            await data.load()
+            summ = await data.riot(plat, "/lol/summoner/v4/summoners/by-puuid/%s" % acc["puuid"], max_age=600)
+            ranked = await data.ranked(acc["puuid"], plat)
+            mastery = await data.riot(plat, "/lol/champion-mastery/v4/champion-masteries/by-puuid/%s/top?count=3"
+                                      % acc["puuid"], max_age=1800)
+            ids = await data.riot(regional, "/lol/match/v5/matches/by-puuid/%s/ids?start=0&count=5" % acc["puuid"],
+                                  max_age=120)
+            matches = []
+            for mid in ids[:5]:
+                try:
+                    matches.append(await data.riot(regional, "/lol/match/v5/matches/%s" % mid, max_age=86400))
+                except RiotError as ex:
+                    if ex.status == 429:
+                        break
+        except RiotError as ex:
+            await inter.followup.send(embed=riot_problem(ex))
+            return
+        e = discord.Embed(title="%s #%s" % (acc["gameName"], acc["tagLine"]), color=LOL_GOLD,
+                          description="Level **%s** · %s" % (summ.get("summonerLevel", "?"), LOL_PLATFORMS[plat][1]))
+        if data.version and summ.get("profileIconId") is not None:
+            e.set_thumbnail(url="%s/cdn/%s/img/profileicon/%s.png" % (DDRAGON, data.version, summ["profileIconId"]))
+        e.add_field(name="Ranked Solo/Duo", value=lol_rank(ranked.get("RANKED_SOLO_5x5")), inline=False)
+        e.add_field(name="Ranked Flex", value=lol_rank(ranked.get("RANKED_FLEX_SR")), inline=False)
+        if mastery:
+            e.add_field(name="\U0001F3C5 Best champions", inline=False, value="\n".join(
+                "%s · level %s · %s pts" % (data.by_key.get(str(m["championId"]), {}).get("name", "?"),
+                                           m.get("championLevel", "?"), format(m.get("championPoints", 0), ","))
+                for m in mastery))
+        rows = []
+        for m in matches:
+            info = m.get("info", {})
+            me = next((p for p in info.get("participants", []) if p.get("puuid") == acc["puuid"]), None)
+            if not me:
+                continue
+            rows.append("%s **%s** %d/%d/%d · %s · %dm" % (
+                "\U0001F7E2" if me.get("win") else "\U0001F534", me.get("championName", "?"), me.get("kills", 0),
+                me.get("deaths", 0), me.get("assists", 0), LOL_QUEUES.get(info.get("queueId"), info.get("gameMode", "")),
+                info.get("gameDuration", 0) // 60))
+        if rows:
+            wins = sum(1 for r in rows if r.startswith("\U0001F7E2"))
+            e.add_field(name="Last %d games (%d won)" % (len(rows), wins), value="\n".join(rows), inline=False)
+        slug = "%s-%s" % (acc["gameName"], acc["tagLine"])
+        from urllib.parse import quote as q
+        e.add_field(name="More", inline=False, value="[op.gg](https://www.op.gg/summoners/%s/%s) · [u.gg](https://u.gg/lol"
+                    "/profile/%s/%s/overview)" % (OPGG_REGION.get(plat, plat), q(slug), plat, q(slug.lower())))
+        await inter.followup.send(embed=e)
+
+    @lol.command(name="live", description="Is this player in a game right now? Shows both teams")
+    @app_commands.describe(riot_id="Riot ID like Faker#KR1 (empty = your linked one)", region="Their server")
+    @app_commands.choices(region=region_choices)
+    @app_commands.checks.cooldown(2, 20, key=lambda i: i.user.id)
+    async def live(inter: discord.Interaction, riot_id: Optional[str] = None,
+                   region: Optional[app_commands.Choice[str]] = None):
+        await inter.response.defer()
+        target = await resolve_target(inter, riot_id, region.value if region else None)
+        if not target:
+            return
+        acc, plat = target
+        try:
+            await data.load()
+            game = await data.riot(plat, "/lol/spectator/v5/active-games/by-summoner/%s" % acc["puuid"], max_age=30)
+        except RiotError as ex:
+            if ex.status == 404:
+                await inter.followup.send(embed=info_embed("\U0001F4A4 Not in a game",
+                                                           "**%s#%s** isn't playing right now." % (
+                                                               esc(acc["gameName"]), esc(acc["tagLine"]))))
+                return
+            await inter.followup.send(embed=riot_problem(ex))
+            return
+        minutes = max(0, int(game.get("gameLength", 0))) // 60
+        e = discord.Embed(title="\U0001F534 LIVE · %s#%s" % (acc["gameName"], acc["tagLine"]), color=LOL_GOLD,
+                          description="%s · %d min in" % (LOL_QUEUES.get(game.get("gameQueueConfigId"),
+                                                                         game.get("gameMode", "Game")), minutes))
+        for team_id, label in ((100, "\U0001F535 Blue team"), (200, "\U0001F534 Red team")):
+            rows = []
+            for p in game.get("participants", []):
+                if p.get("teamId") != team_id:
+                    continue
+                champ = data.by_key.get(str(p.get("championId")), {}).get("name", "?")
+                who = p.get("riotId") or "?"
+                rows.append("%s **%s** · %s" % ("▶" if p.get("puuid") == acc["puuid"] else "•",
+                                                esc(champ), esc(who)))
+            if rows:
+                e.add_field(name=label, value="\n".join(rows)[:1024])
+        await inter.followup.send(embed=e)
+
+    @lol.command(name="rotation", description="This week's free champions")
+    async def rotation(inter: discord.Interaction):
+        await inter.response.defer()
+        try:
+            await data.load()
+            rot = await data.riot(data.platform(), "/lol/platform/v3/champion-rotations", max_age=3600)
+        except RiotError as ex:
+            await inter.followup.send(embed=riot_problem(ex))
+            return
+        except Exception:
+            await ensure_data(inter)
+            return
+        names = sorted(data.by_key.get(str(i), {}).get("name", "?") for i in rot.get("freeChampionIds", []))
+        await inter.followup.send(embed=discord.Embed(title="\U0001F193 Free champions this week", color=LOL_GOLD,
+                                                      description=", ".join(names) or "none"))
+
+    @lol.command(name="leaderboard", description="Ranked leaderboard of everyone here who linked their Riot ID")
+    @app_commands.checks.cooldown(1, 30, key=lambda i: i.guild_id or 0)
+    async def leaderboard(inter: discord.Interaction):
+        await inter.response.defer()
+        entries = list(links().items())
+        if not entries:
+            await inter.followup.send(embed=info_embed("\U0001F3C6 Leaderboard", (
+                "Nobody linked a Riot ID yet. Use `/%s link` to join the leaderboard." % L)))
+            return
+        rows, failed = [], 0
+        for uid, v in entries[:40]:                     # stays within the API key's limits
+            try:
+                acc = await data.account(v["riot_id"], v.get("region"))
+                ranked = await data.ranked(acc["puuid"], v.get("region"))
+            except RiotError as ex:
+                if ex.status in (0, 401, 403):
+                    await inter.followup.send(embed=riot_problem(ex))
+                    return
+                failed += 1
+                continue
+            solo = ranked.get("RANKED_SOLO_5x5")
+            rows.append((lol_rank_score(solo), uid, v["riot_id"], solo))
+        rows.sort(key=lambda r: r[0], reverse=True)
+        medals = ["\U0001F947", "\U0001F948", "\U0001F949"]
+        lines = ["%s <@%s> · %s\n %s" % (medals[i] if i < 3 else "`#%d`" % (i + 1), uid, esc(rid), lol_rank(solo))
+                 for i, (_, uid, rid, solo) in enumerate(rows[:20])]
+        e = discord.Embed(title="\U0001F3C6 Ranked Solo/Duo leaderboard", color=LOL_GOLD,
+                          description="\n".join(lines)[:EMBED_TEXT_LIMIT] or "No ranks found.")
+        e.set_footer(text="%d linked player(s)%s · join with /%s link" % (
+            len(entries), " · %d couldn't be loaded" % failed if failed else "", L))
+        await inter.followup.send(embed=e)
+
+    @lol.command(name="unlink-user", description="Remove someone else's linked Riot ID (admin)")
+    async def unlink_user(inter: discord.Interaction, user: discord.User):
+        if not await require(inter, bot.is_admin, "the admin role"):
+            return
+        d = links()
+        gone = d.pop(str(user.id), None)
+        save_links(d)
+        await inter.response.send_message(embed=ok_embed("Unlinked" if gone else "Nothing to unlink",
+                                                         "%s %s." % (user.mention, "is no longer on the leaderboard"
+                                                                     if gone else "had no Riot ID linked"),
+                                                         footer=by(inter)), ephemeral=True)
+
+    bot.lol_group = lol
 # --------------------------------------------------------------------------- shell command: 7dtd repair | scan | backup | diagnose
 
 CLI_HELP = """Usage: 7dtd <command>
