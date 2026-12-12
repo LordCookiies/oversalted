@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.6.0
+- **The bot works fully in more than one Discord server, each with its own setup.** No buttons:
+  - In every server you (the bot's owner) are a member of, all commands work. Each server has its **own** console, chat, info and backups channels and its **own** admin role (`/7dtd setup …`, `/bot admin-role` in that server). Settings of other servers are kept in `guilds.json`; the home server's stay in `config.env`.
+  - The owner or an Administrator of such a server can set up its channels and admin role. Things that affect everything (shell, restoring backups, `/bot update`, the status line, the server address) stay with you.
+  - Game chat, server messages and the info display go to every server; what people type in a server's chat channel goes to the game.
+  - Backup files are only uploaded in the home server; other servers get the report.
+  - Servers you're not in only get `/lol` and `/help`.
+- Removed the "Make this the home server" and "Turn on all commands here" buttons and `/bot trust-server`.
+
 ## 2.5.3
 - Use the bot fully in more than one Discord server. In another server, the bot's owner types `/help` and presses **Turn on all commands here** (undo: `/bot trust-server trusted:False`). Your home server keeps working exactly as before.
   - Players there get the player commands, people with *Manage Server* there get the admin commands.

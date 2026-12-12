@@ -210,7 +210,7 @@ Most settings change from Discord with `/7dtd setup …` and `/bot …`. The res
 | `STATUS_FACTS` | `true` | A new server fact or stat in the bot's status line |
 | `STATUS_MINUTES` | `60` | Minutes between new status facts |
 | `HOME_GUILD_ID` | *(automatic)* | Your Discord server. Other servers only get `/lol` and `/help` |
-| `TRUSTED_GUILD_IDS` | *(empty)* | Other servers where all commands work (set with the `/help` button) |
+| `TRUSTED_GUILD_IDS` | *(automatic)* | Other servers where all commands work (servers you're a member of) |
 | `RIOT_API_KEY` | *(empty)* | Riot key for `/lol profile`, `live`, `rotation`, `leaderboard` (Part J) |
 | `LOL_REGION` | `euw1` | Default League server (`na1`, `eun1`, `kr`…) |
 | `LOL_ENABLED` | `true` | `false` = no `/lol` commands |
@@ -309,4 +309,6 @@ The bot already protects itself: cooldowns on heavy commands, a chat limit of 5 
 
 In that server the bot only has `/lol` and `/help`. The game server, backups, console and shell stay in your own server; the owner and admins of the other server can't use them. Your home server is found by itself (the one with the bot's channels) and saved as `HOME_GUILD_ID`.
 
-**Use all commands in that server too:** type `/help` there yourself and press **Turn on all commands here** (only the bot's owner sees it). Players there get the player commands, people with *Manage Server* there the admin commands; setup, restores, `/bot` and the shell stay yours. Want the game chat or the info display in that server? Run `/7dtd setup chat` or `/7dtd setup info` there (each channel lives in one server). Undo with `/bot trust-server trusted:False`.
+**Using the bot fully in that server too:** if you (the bot's owner) are a member of that server, all commands work there automatically, separate from your own server. Set up its own channels there with `/7dtd setup console`, `chat`, `info`, `backups` and its own admin role with `/bot admin-role` (the owner or an Administrator of that server can do this too). The shell, restoring backups, `/bot update`, the status line and the server address stay yours. Servers you're not in only get `/lol` and `/help`.
+
+> Tip: in the developer portal (your bot → **Bot**), turn **Public Bot** off, so only you can add the bot to servers.

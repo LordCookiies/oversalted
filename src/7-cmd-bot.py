@@ -5,19 +5,6 @@ def register_bot(bot, k):
     botg, B, require, by = k.botg, k.B, k.require, k.by
     set_channel = k.set_channel
 
-    @botg.command(name="trust-server", description="All commands in this Discord server, or only /lol and /help")
-    @app_commands.describe(trusted="True = all commands here (its admins get admin commands), False = public only")
-    async def trust_server(inter: discord.Interaction, trusted: bool = True):
-        if not await require(inter, lambda u: u.id in bot.owner_ids, "to be the bot's owner"):
-            return
-        if bot.is_home(inter.guild):
-            await inter.response.send_message(embed=info_embed("\U0001F3E0 Home server", (
-                "This is the bot's home server: all commands always work here.")), ephemeral=True)
-            return
-        await inter.response.defer(ephemeral=True)
-        await bot.set_trusted(inter.guild, trusted)
-        await inter.followup.send(embed=k.trust_embed(inter.guild, trusted), ephemeral=True)
-
     @botg.command(name="update", description="Update this bot to its newest version (server owner)")
     @app_commands.describe(check_only="Only check, don't install",
                            file="Optional: a new install.sh to install (instead of downloading it)")
@@ -106,8 +93,9 @@ def register_bot(bot, k):
     async def setup_role(inter: discord.Interaction, role: Optional[discord.Role] = None):
         if not await require(inter, bot.is_setup_admin, "Administrator permission"):
             return
-        bot.cfg.admin_role = role.id if role else 0
-        bot.cfg.save("ADMIN_ROLE_ID", role.id if role else "")
+        here = bot.gs(inter.guild)         # each Discord server has its own admin role
+        here.admin_role = role.id if role else 0
+        here.save("ADMIN_ROLE_ID", role.id if role else "")
         await inter.response.send_message(embed=ok_embed(
             "Admin role set", role.mention if role else "Anyone with the **Manage Server** permission"))
 
@@ -130,15 +118,21 @@ def register_bot(bot, k):
         def ch(cid):
             return "<#%d>" % cid if cid else "*off*"
         c = bot.cfg
-        e = discord.Embed(title="⚙ Bot settings", color=BLURPLE)
-        e.add_field(name="Console channel", value=ch(c.console_channel))
-        e.add_field(name="Chat channel", value=ch(c.chat_channel))
-        e.add_field(name="Shell channel", value=ch(c.shell_channel))
-        e.add_field(name="Admin role", value="<@&%d>" % c.admin_role if c.admin_role else "Manage Server permission")
-        e.add_field(name="Shell users", value=" ".join("<@%d>" % u for u in sorted(c.shell_users)) or "server owner only")
+        here = bot.gs(inter.guild)
+        e = discord.Embed(title="⚙ Bot settings", color=BLURPLE, description=(
+            "Channels and admin role below are for **this** Discord server%s." % (
+                "" if bot.is_home(inter.guild) else "; your other server has its own")))
+        e.add_field(name="Console channel", value=ch(here.console_channel))
+        e.add_field(name="Chat channel", value=ch(here.chat_channel))
+        e.add_field(name="Admin role", value="<@&%d>" % here.admin_role if here.admin_role else "Manage Server permission")
+        e.add_field(name="Backups channel", value=ch(here.backup_channel))
+        e.add_field(name="Info display", value=ch(here.info_channel))
+        if bot.can_shell(inter.user):
+            e.add_field(name="Shell channel", value=ch(c.shell_channel) if bot.get_channel(c.shell_channel) is None
+                        or bot.get_channel(c.shell_channel).guild.id == getattr(inter.guild, "id", 0)
+                        else "*in your home server*")
+            e.add_field(name="Shell users", value=" ".join("<@%d>" % u for u in sorted(c.shell_users)) or "server owner only")
         e.add_field(name="Start from Discord", value="✅ set up" if c.start_cmd else "❌ not set up")
-        e.add_field(name="Backups channel", value=ch(c.backup_channel))
-        e.add_field(name="Info display", value=ch(c.info_channel))
         e.add_field(name="Status facts", value="every %d min" % c.status_minutes if c.status_facts else "off")
         e.add_field(name="World backups", value="every %sh · %d kept" % (c.backup_hours, len(list_backups(c)))
                     if c.backup_hours > 0 else "off")
@@ -156,7 +150,7 @@ def register_bot(bot, k):
                            minutes="Minutes between new facts (5-1440, default 60)")
     async def setup_status(inter: discord.Interaction, enabled: Optional[bool] = None,
                            minutes: Optional[app_commands.Range[int, 5, 1440]] = None):
-        if not await require(inter, bot.is_setup_admin, "Administrator permission"):
+        if not await require(inter, bot.is_home_admin, "Administrator permission in the bot's home server"):
             return
         c = bot.cfg
         if enabled is not None:

@@ -480,11 +480,13 @@ def register_7dtd(bot, k):
                             upload: Optional[bool] = None):
         if not await require(inter, bot.is_setup_admin, "Administrator permission"):
             return
-        if upload is not None:
+        if upload is not None and bot.is_home_admin(inter.user):      # uploads only happen in the home server
             bot.cfg.backup_upload = upload
             bot.cfg.save("BACKUP_UPLOAD", "true" if upload else "false")
-        bot.cfg.backup_channel = channel.id if channel else 0
-        bot.cfg.save("BACKUP_CHANNEL_ID", channel.id if channel else "")
+        here = bot.gs(inter.guild)
+        here.backup_channel = channel.id if channel else 0
+        here.save("BACKUP_CHANNEL_ID", channel.id if channel else "")
+        uploads = bot.cfg.backup_upload and bot.is_home(inter.guild)
         if not channel:
             await inter.response.send_message(embed=ok_embed("Backup channel turned off",
                                                              "Backups are still made and kept on the server."))
@@ -492,7 +494,7 @@ def register_7dtd(bot, k):
         await inter.response.send_message(embed=ok_embed("Backup channel set", (
             "World backups are posted in %s%s.\nThe server keeps them too: every %sh (when someone played), "
             "the newest %d plus one per day for a week.%s") % (
-            channel.mention, " with the files when they fit" if bot.cfg.backup_upload else "",
+            channel.mention, " with the files when they fit" if uploads else "",
             bot.cfg.backup_hours, bot.cfg.backup_keep, missing_perms(channel))))
 
     @setup.command(name="info", description="Show a live server info display in a channel (empty = off)")
@@ -504,6 +506,9 @@ def register_7dtd(bot, k):
         if not await require(inter, bot.is_setup_admin, "Administrator permission"):
             return
         c = bot.cfg
+        here = bot.gs(inter.guild)          # each Discord server has its own display
+        if (address is not None or show_password is not None) and not bot.is_home_admin(inter.user):
+            address = show_password = None   # address and password visibility are set in the home server
         if address is not None:
             c.server_address = address.strip()
             c.save("SERVER_ADDRESS", c.server_address)
@@ -512,18 +517,18 @@ def register_7dtd(bot, k):
             c.save("SHOW_PASSWORD", "true" if show_password else "false")
         if channel is None:
             if address is None and show_password is None:
-                c.info_channel, c.info_message = 0, 0
-                c.save("INFO_CHANNEL_ID", "")
-                c.save("INFO_MESSAGE_ID", "")
+                here.info_channel, here.info_message = 0, 0
+                here.save("INFO_CHANNEL_ID", "")
+                here.save("INFO_MESSAGE_ID", "")
                 await inter.response.send_message(embed=ok_embed("Info display turned off"))
             else:
                 await inter.response.send_message(embed=ok_embed("Info display updated"))
                 await bot.refresh_info()
             return
-        if channel.id != c.info_channel:
-            c.info_channel, c.info_message = channel.id, 0
-            c.save("INFO_CHANNEL_ID", channel.id)
-            c.save("INFO_MESSAGE_ID", "")
+        if channel.id != here.info_channel:
+            here.info_channel, here.info_message = channel.id, 0
+            here.save("INFO_CHANNEL_ID", channel.id)
+            here.save("INFO_MESSAGE_ID", "")
         warn = ""
         if c.show_password and xml_props(find_server_config(c)).get("ServerPassword"):
             warn = "\n\n\U0001F511 The server password is shown there: everyone who can see %s can read it." % channel.mention

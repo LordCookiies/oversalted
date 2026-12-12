@@ -40,7 +40,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.5.3"
+BOT_VERSION = "2.6.0"
 
 # --------------------------------------------------------------------------- config
 
@@ -1824,6 +1824,36 @@ class ShellSession:
 # --------------------------------------------------------------------------- discord
 
 
+class GuildSettings:
+    """Channels and admin role of one Discord server other than the home server (the home server's are in
+    config.env). Same attribute names and save() as Config, so code can use either."""
+    KEYS = {"CONSOLE_CHANNEL_ID": "console_channel", "CHAT_CHANNEL_ID": "chat_channel",
+            "INFO_CHANNEL_ID": "info_channel", "INFO_MESSAGE_ID": "info_message",
+            "BACKUP_CHANNEL_ID": "backup_channel", "ADMIN_ROLE_ID": "admin_role"}
+    FILE = "guilds.json"
+
+    def __init__(self, gid, data, write):
+        self.gid, self._write = gid, write
+        for attr in self.KEYS.values():
+            try:
+                setattr(self, attr, int(data.get(attr) or 0))
+            except (TypeError, ValueError):
+                setattr(self, attr, 0)
+
+    def as_dict(self):
+        return {attr: getattr(self, attr) for attr in self.KEYS.values() if getattr(self, attr)}
+
+    def save(self, key, value):
+        attr = self.KEYS.get(key)
+        if attr is None:
+            return
+        try:
+            setattr(self, attr, int(value or 0))
+        except (TypeError, ValueError):
+            setattr(self, attr, 0)
+        self._write()
+
+
 class Bridge(discord.Client):
     MAX_BUFFER = 5000
 
@@ -1851,6 +1881,13 @@ class Bridge(discord.Client):
         self.owner_ids = set()
         self._announced = None
         self._warned = set()
+        self.guild_settings = {}
+        try:
+            with open(os.path.join(APP_DIR, GuildSettings.FILE), encoding="utf-8") as f:
+                for gid, data in json.load(f).items():
+                    self.guild_settings[int(gid)] = GuildSettings(int(gid), data, self.write_guild_settings)
+        except (OSError, ValueError, AttributeError):
+            pass
         self._players, self._players_at = [], 0.0
         self._creatures = None
         self._cooldowns = {}
@@ -1895,6 +1932,7 @@ class Bridge(discord.Client):
                 log.error("%s channel %s not found or the bot cannot see it", name, cid)
 
     async def on_guild_join(self, guild):
+        await self.auto_trust(guild)
         await self.sync_guild(guild)
 
     OWNED_FILE = "commands-owned.json"
@@ -1965,6 +2003,8 @@ class Bridge(discord.Client):
         first = True
         while not self.is_closed():
             for guild in list(self.guilds):
+                if first:
+                    await self.auto_trust(guild)
                 await self.sync_guild(guild, only_if_missing=not first)
             first = False
             await asyncio.sleep(600)
@@ -1997,19 +2037,60 @@ class Bridge(discord.Client):
         c.save("HOME_GUILD_ID", home.id)
         log.info("Home Discord server: %s (%s)", home.name, home.id)
 
+    def write_guild_settings(self):
+        data = {str(g): s.as_dict() for g, s in self.guild_settings.items() if s.as_dict()}
+        try:
+            write_small(os.path.join(APP_DIR, GuildSettings.FILE), json.dumps(data, indent=1))
+        except OSError:
+            log.warning("Could not save the server settings", exc_info=True)
+
+    def gs(self, guild):
+        """Settings (channels, admin role) of this Discord server: config.env for the home server."""
+        gid = getattr(guild, "id", guild)
+        if not gid or self.is_home(gid):
+            return self.cfg
+        if gid not in self.guild_settings:
+            self.guild_settings[gid] = GuildSettings(gid, {}, self.write_guild_settings)
+        return self.guild_settings[gid]
+
+    def all_settings(self):
+        """Settings of every server where all commands work: the home server first."""
+        out = [self.cfg]
+        for gid in sorted(self.cfg.trusted_guilds):
+            if not self.is_home(gid) and self.get_guild(gid) is not None:
+                out.append(self.gs(gid))
+        return out
+
+    def channels(self, attr, name):
+        """This kind of channel (console, chat…) in every server that has one."""
+        out, seen = [], set()
+        for st in self.all_settings():
+            cid = getattr(st, attr, 0)
+            if cid and cid not in seen:
+                seen.add(cid)
+                ch = self.channel(cid, name)
+                if ch is not None:
+                    out.append(ch)
+        return out
+
+    async def auto_trust(self, guild):
+        """All commands in a server the bot's owner is a member of; elsewhere only the public ones."""
+        if self.is_trusted(guild) or not self.owner_ids:
+            return
+        for uid in self.owner_ids:
+            try:
+                await guild.fetch_member(uid)
+            except discord.HTTPException:
+                continue
+            self.cfg.trusted_guilds.add(guild.id)
+            self.cfg.save("TRUSTED_GUILD_IDS", ",".join(str(g) for g in sorted(self.cfg.trusted_guilds)))
+            log.info("All commands on in %s (%s): the bot's owner is a member", guild.name, guild.id)
+            return
+
     def is_trusted(self, guild):
         """The home server, or another server the bot's owner opened up: all commands work there."""
         gid = getattr(guild, "id", guild)
         return self.is_home(gid) or (bool(gid) and gid in self.cfg.trusted_guilds)
-
-    async def set_trusted(self, guild, trusted):
-        c = self.cfg
-        c.trusted_guilds.discard(guild.id)
-        if trusted:
-            c.trusted_guilds.add(guild.id)
-        c.save("TRUSTED_GUILD_IDS", ",".join(str(g) for g in sorted(c.trusted_guilds)))
-        log.info("All commands %s in %s (%s)", "on" if trusted else "off", guild.name, guild.id)
-        await self.sync_guild(guild)
 
     def is_owner(self, user):
         """The bot's owner, or the owner of the bot's home Discord server."""
@@ -2018,6 +2099,14 @@ class Bridge(discord.Client):
         return isinstance(user, discord.Member) and self.is_home(user.guild) and user.guild.owner_id == user.id
 
     def is_setup_admin(self, user):
+        """May set up THIS server's channels and admin role: its owner or an Administrator."""
+        if self.is_owner(user):
+            return True
+        return isinstance(user, discord.Member) and self.is_trusted(user.guild) and (
+            user.guild.owner_id == user.id or user.guild_permissions.administrator)
+
+    def is_home_admin(self, user):
+        """May change things that affect every server (status line…): Administrator in the home server."""
         return self.is_owner(user) or (isinstance(user, discord.Member) and self.is_home(user.guild)
                                        and user.guild_permissions.administrator)
 
@@ -2026,11 +2115,9 @@ class Bridge(discord.Client):
             return True
         if not isinstance(member, discord.Member) or not self.is_trusted(member.guild):
             return False
-        if not self.is_home(member.guild):       # another trusted server: its own admins
-            p = member.guild_permissions
-            return p.administrator or p.manage_guild
-        if self.cfg.admin_role:
-            return any(r.id == self.cfg.admin_role for r in member.roles)
+        role = self.gs(member.guild).admin_role
+        if role:
+            return any(r.id == role for r in member.roles)
         return member.guild_permissions.manage_guild
 
     def can_shell(self, user):
@@ -2043,7 +2130,7 @@ class Bridge(discord.Client):
                 self.console_lines.popleft()
                 self.dropped += 1
             self.console_lines.append(line)
-        if not self.cfg.chat_channel:
+        if not any(st.chat_channel for st in self.all_settings()):
             return
         m = CHAT_RE.search(line)
         if m:
@@ -2111,7 +2198,7 @@ class Bridge(discord.Client):
             await asyncio.sleep(1.5)
 
     async def flush_console(self):
-        console = self.channel(self.cfg.console_channel, "console")
+        consoles = self.channels("console_channel", "console")
         embeds = []
         while self.notes:
             embeds.append(self.notes.popleft())
@@ -2138,16 +2225,19 @@ class Bridge(discord.Client):
             for text, s in chunks:
                 embeds.append(discord.Embed(description="```%s\n%s\n```" % (lang, text),
                                             color=RED if s == 2 else ORANGE if s == 1 else DARK))
-        if console and embeds:
-            await send_embeds(console, embeds)
+        for console in consoles if embeds else ():
+            try:
+                await send_embeds(console, embeds)
+            except discord.HTTPException:
+                log.warning("Could not post to the console channel %s", console.id, exc_info=True)
 
     async def flush_chat(self):
         if not self.chat_events:
             return
         events = list(self.chat_events)
         self.chat_events.clear()
-        chat = self.channel(self.cfg.chat_channel, "chat")
-        if not chat:
+        chats = self.channels("chat_channel", "chat")
+        if not chats:
             return
         embeds, kind, lines = [], None, []
         for k, text in events[-60:]:  # group consecutive events of the same kind into one embed
@@ -2158,7 +2248,11 @@ class Bridge(discord.Client):
             lines.append(text)
         if lines:
             embeds.append(discord.Embed(description="\n".join(lines), color=CHAT_KINDS[kind][1]))
-        await send_embeds(chat, embeds)
+        for chat in chats:
+            try:
+                await send_embeds(chat, embeds)
+            except discord.HTTPException:
+                log.warning("Could not post to the chat channel %s", chat.id, exc_info=True)
 
     async def flush_shell(self):
         if not self.shell_buf:
@@ -2305,8 +2399,7 @@ class Bridge(discord.Client):
                     installed, latest, branch = await self.check_for_update()
                     if latest and installed and int(latest) > int(installed) and latest != self._notified_build:
                         self._notified_build = latest
-                        ch = self.channel(self.cfg.console_channel, "console")
-                        if ch:
+                        for ch in self.channels("console_channel", "console"):
                             await ch.send(embed=embed(
                                 "\U0001F195 Game update available",
                                 "A new version of 7 Days to Die is out (branch `%s`).\n"
@@ -2553,8 +2646,7 @@ class Bridge(discord.Client):
                 details += "\n\n▶ The server is starting again. It needs 1-3 minutes; the console channel says when it's online."
             else:
                 details += "\n\n⚠️ Start the server yourself (starting from Discord isn't set up)."
-        chat = self.channel(c.chat_channel, "chat")
-        if chat:
+        for chat in self.channels("chat_channel", "chat"):
             try:
                 await chat.send(embed=embed("\U0001F195 Server updated", "The server was updated to the newest version "
                                             "of 7 Days to Die%s." % (" and is starting again" if was_running else ""), TEAL))
@@ -2714,13 +2806,15 @@ class Bridge(discord.Client):
         return "ready" if self.telnet.connected else "offline"
 
     async def post_console(self, e):
-        ch = self.channel(self.cfg.console_channel, "console")
-        if ch:
+        """Post in every console channel; returns the home server's message (for later edits)."""
+        first = None
+        for ch in self.channels("console_channel", "console"):
             try:
-                return await ch.send(embed=e)
+                msg = await ch.send(embed=e)
+                first = first or msg
             except discord.HTTPException:
                 log.warning("Could not post to the console channel", exc_info=True)
-        return None
+        return first
 
     async def log_loop(self):
         await self.wait_until_ready()
@@ -2759,15 +2853,15 @@ class Bridge(discord.Client):
         elif kind == "ready":
             self.notes.append(embed("\U0001F7E2 Server is ready", "The world is loaded (took %s). Players can join." % ago(
                 info.get("took", 0)), GREEN))
-            chat = self.channel(self.cfg.chat_channel, "chat")
-            if chat and not self.repairing:
+            if not self.repairing:
                 addr = self.cfg.server_address
                 port = xml_props(find_server_config(self.cfg)).get("ServerPort", "26900")
-                try:
-                    await chat.send(embed=embed("✅ The server is online!", "Come and play%s" % (
-                        ": `%s` port `%s`" % (addr, port) if addr else "."), GREEN))
-                except discord.HTTPException:
-                    pass
+                for chat in self.channels("chat_channel", "chat"):
+                    try:
+                        await chat.send(embed=embed("✅ The server is online!", "Come and play%s" % (
+                            ": `%s` port `%s`" % (addr, port) if addr else "."), GREEN))
+                    except discord.HTTPException:
+                        pass
             await self.refresh_info()
         elif kind == "slow":
             self.notes.append(embed("\U0001F7E1 Still starting…", "The server has been loading for %d minutes. That's normal "
@@ -2879,9 +2973,10 @@ class Bridge(discord.Client):
         return b
 
     async def publish_backup(self, b, by_text=""):
-        ch = self.channel(self.cfg.backup_channel, "backups")
-        if not ch:
-            return
+        for ch in self.channels("backup_channel", "backups"):
+            await self.publish_backup_in(ch, b, by_text, self.is_home(getattr(ch, "guild", None)))
+
+    async def publish_backup_in(self, ch, b, by_text, may_upload):
         n = len(list_backups(self.cfg))
         text = "Size **%s** · %d backup(s) kept on the server" % (human_size(b["size"]), n)
         if b["damaged"]:
@@ -2890,8 +2985,8 @@ class Bridge(discord.Client):
         limit = getattr(getattr(ch, "guild", None), "filesize_limit", 10 * 1024 * 1024) or 10 * 1024 * 1024
         part = max(limit - 512 * 1024, 1024 * 1024)
         parts = -(-b["size"] // part)
-        upload = self.cfg.backup_upload and parts <= self.cfg.backup_upload_max_parts
-        if self.cfg.backup_upload and not upload:
+        upload = may_upload and self.cfg.backup_upload and parts <= self.cfg.backup_upload_max_parts
+        if may_upload and self.cfg.backup_upload and not upload:
             text += ("\n\U0001F4E6 Too big to upload here (%d files of %s; the limit is %d). It's kept on the server."
                      % (parts, human_size(part), self.cfg.backup_upload_max_parts))
         elif upload and parts > 1:
@@ -3036,13 +3131,20 @@ class Bridge(discord.Client):
         return e
 
     async def refresh_info(self):
-        c = self.cfg
-        if not c.info_channel:
-            return
-        ch = self.get_channel(c.info_channel)
-        if ch is None:
-            return
-        e = self.build_info_embed()
+        e = None
+        for c in self.all_settings():
+            if not c.info_channel:
+                continue
+            ch = self.get_channel(c.info_channel)
+            if ch is None:
+                continue
+            e = e or self.build_info_embed()
+            try:
+                await self.refresh_info_in(c, ch, e)
+            except discord.HTTPException:
+                log.warning("Could not update the info display", exc_info=True)
+
+    async def refresh_info_in(self, c, ch, e):
         if c.info_message:
             try:
                 await ch.get_partial_message(c.info_message).edit(embed=e)
@@ -3109,9 +3211,13 @@ class Bridge(discord.Client):
         cid = message.channel.id
         if cid == self.cfg.shell_channel:
             await self.handle_shell_input(message)
-        elif cid == self.cfg.console_channel:
+            return
+        if not message.guild or not self.is_trusted(message.guild):
+            return
+        st = self.gs(message.guild)
+        if cid == st.console_channel:
             await self.handle_console_input(message)
-        elif cid == self.cfg.chat_channel:
+        elif cid == st.chat_channel:
             await self.handle_chat_input(message)
 
     async def handle_console_input(self, message):
@@ -3291,17 +3397,20 @@ def register_commands(bot):
     }
 
     async def set_channel(inter, key, attr, channel, label):
-        others = {"console_channel": "console", "chat_channel": "chat", "shell_channel": "shell"}
+        # the shell channel is one for the whole bot; the others belong to this Discord server
+        st = bot.cfg if attr == "shell_channel" else bot.gs(inter.guild)
+        here = bot.gs(inter.guild)
         if channel:
-            for other_attr, other_label in others.items():
-                if other_attr != attr and getattr(bot.cfg, other_attr) == channel.id:
+            for other_attr, other_label, other in (("console_channel", "console", here), ("chat_channel", "chat", here),
+                                                   ("shell_channel", "shell", bot.cfg)):
+                if other_attr != attr and getattr(other, other_attr) == channel.id:
                     await inter.response.send_message(embed=err_embed(
                         "%s is already the **%s** channel. Use a different channel." % (channel.mention, other_label)),
                         ephemeral=True)
                     return False
         value = channel.id if channel else 0
-        setattr(bot.cfg, attr, value)
-        bot.cfg.save(key, value or "")
+        setattr(st, attr, value)
+        st.save(key, value or "")
         if channel:
             await inter.response.send_message(embed=ok_embed("%s channel set" % label, "Now using %s%s" % (
                 channel.mention, missing_perms(channel))))
@@ -3360,6 +3469,8 @@ def register_help(bot, k):
         HELP_CATEGORIES.append(("lol", "\u2694", "League of Legends",
                                 "Champions, items, custom teams, ranks, live games, leaderboard", LOL_CMDS))
     OWNER_CMDS = set(g("backup restore"))
+    # owner-level commands that affect every server: only the bot's owner / home server owner
+    GLOBAL_CMDS = OWNER_CMDS | {"%s %s" % (B, x) for x in ("update", "shell", "shell-user", "status-line")}
     EVERYONE_CMDS = {H, "%s settings" % B} | set(g("status", "players", "info", "slap")) | set(LOL_CMDS[:-1])
     GAME_CONSOLE = [
         ("saveworld", "save the world right now"),
@@ -3384,7 +3495,9 @@ def register_help(bot, k):
             return "owner"
         return "all" if path in EVERYONE_CMDS else "admin"
 
-    def help_allowed(user, level):
+    def help_allowed(user, level, path=""):
+        if level == "owner" and path in GLOBAL_CMDS:
+            return bot.is_owner(user) or (path.endswith("status-line") and bot.is_home_admin(user))
         return level == "all" or (level == "admin" and bot.is_admin(user)) or bot.is_setup_admin(user)
 
     def help_commands():
@@ -3439,7 +3552,7 @@ def register_help(bot, k):
                 e.add_field(name="\u2501\u2501 \u2694 League of Legends \u2501\u2501", inline=False,
                             value="Champions, teams and ranks, under `/%s`" % LC)
             have = [p for p in paths if p in cmds]
-            mine = sum(1 for p in have if help_allowed(user, help_level(p)))
+            mine = sum(1 for p in have if help_allowed(user, help_level(p), p))
             e.add_field(name="%s %s" % (emoji, title),
                         value="%s\n*%d command%s%s*" % (summary, len(have), "" if len(have) == 1 else "s",
                                                        "" if mine == len(have) else ", %d for you" % mine))
@@ -3456,6 +3569,8 @@ def register_help(bot, k):
             e.set_footer(text="Player names with spaces go in \"quotes\" · bot v%s" % BOT_VERSION)
             return e
         if key == "auto":
+            here = bot.gs(getattr(user, "guild", None))
+
             def ch(cid):
                 if not cid:
                     return "*not set*"
@@ -3466,11 +3581,11 @@ def register_help(bot, k):
                 return "<#%d>" % cid
             c = bot.cfg
             e = discord.Embed(title="\U0001F4E1 Channels & automatic messages", color=TEAL)
-            rows = [(c.console_channel, "console", "live server log; admins type game commands here"),
-                    (c.chat_channel, "chat", "talk with players in game"),
+            rows = [(here.console_channel, "console", "live server log; admins type game commands here"),
+                    (here.chat_channel, "chat", "talk with players in game"),
                     (c.shell_channel, "shell", "a shell on the server (owner only)"),
-                    (c.info_channel, "info", "live display: address, password, players, stats"),
-                    (c.backup_channel, "backups", "world backup reports and files")]
+                    (here.info_channel, "info", "live display: address, password, players, stats"),
+                    (here.backup_channel, "backups", "world backup reports and files")]
             if not bot.can_shell(user):
                 rows = [r for r in rows if r[1] != "shell"]
             e.add_field(name="Channels", inline=False, value="\n".join(
@@ -3500,7 +3615,7 @@ def register_help(bot, k):
                 usage, desc = cmds[p]
                 level = help_level(p)
                 icon = {"admin": " \U0001F512", "owner": " \U0001F451"}.get(level, "")
-                lock = "" if help_allowed(user, level) else " *(not for you)*"
+                lock = "" if help_allowed(user, level, p) else " *(not for you)*"
                 lines.append("`%s`%s%s\n ↳ %s" % (usage, icon, lock, desc))
             e = discord.Embed(title="%s %s" % (emoji, title), color=TEAL,
                               description="*%s*\n\n%s" % (summary, "\n".join(lines)))
@@ -3527,34 +3642,6 @@ def register_help(bot, k):
             e = help_overview(inter.user) if key == "home" else help_category(inter.user, key)
             await inter.response.edit_message(embed=e, view=self)
 
-    class TrustView(discord.ui.View):
-        def __init__(self, owner_id):
-            super().__init__(timeout=600)
-            self.owner_id = owner_id
-
-        @discord.ui.button(label="Turn on all commands here", emoji="\U0001F513", style=discord.ButtonStyle.primary)
-        async def trust(self, inter: discord.Interaction, button: discord.ui.Button):
-            if inter.user.id != self.owner_id or inter.user.id not in bot.owner_ids or not inter.guild:
-                await inter.response.send_message(embed=err_embed("Only the bot's owner can do this."), ephemeral=True)
-                return
-            await inter.response.defer(ephemeral=True)
-            await bot.set_trusted(inter.guild, True)
-            button.disabled = True
-            await inter.edit_original_response(view=self)
-            await inter.followup.send(embed=trust_embed(inter.guild, True), ephemeral=True)
-
-    def trust_embed(guild, trusted):
-        if not trusted:
-            return ok_embed("Public commands only in %s" % guild.name, "Only `/%s` and `/%s` stay here." % (
-                bot.cfg.lol_command, H))
-        return ok_embed("All commands on in %s" % guild.name, (
-            "Press **Ctrl+R** if you don't see `/%s` yet.\n\nPeople with *Manage Server* here can use the admin "
-            "commands. Setup, restores, `/%s` and the shell stay yours.\n\nWant the game chat or the info display "
-            "in this server? Run `/%s setup chat` or `/%s setup info` here (each channel lives in one server).") % (
-            N, B, N, N))
-
-    k.trust_embed = trust_embed
-
     @bot.tree.command(name=H, description="All commands of this bot by category, with a menu to browse them")
     @app_commands.describe(category="Jump straight to a category")
     @app_commands.choices(category=[app_commands.Choice(name=t, value=k) for k, _, t, _, _ in HELP_CATEGORIES] + [
@@ -3562,21 +3649,9 @@ def register_help(bot, k):
         app_commands.Choice(name="Channels & automatic", value="auto")])
     async def help_cmd(inter: discord.Interaction, category: Optional[app_commands.Choice[str]] = None):
         if not bot.is_trusted(inter.guild):
-            # another Discord server: only the public commands exist there
+            # a Discord server without the bot's owner: only the public commands exist there
             e = help_category(inter.user, "lol") if bot.cfg.lol_enabled else info_embed(
                 "\U0001F916 Help", "This bot's commands work in its own server.")
-            if inter.user.id in bot.owner_ids and inter.guild:     # only the bot's owner sees this
-                home = bot.get_guild(bot.cfg.home_guild)
-                e.add_field(name="\U0001F451 Only you see this", inline=False, value=(
-                    "Here the bot only has the public commands. Press the button to turn on **all** commands in "
-                    "**%s** too, like in %s:\n"
-                    "• players get `/%s status`, `players`, `info`, `slap`…\n"
-                    "• people with *Manage Server* here get the admin commands (kick, ban, restart, announce…)\n"
-                    "• setup, restoring backups, `/%s` and the shell stay **only yours**\n"
-                    "Undo any time with `/%s trust-server trusted:False`.") % (
-                    esc(inter.guild.name), "**%s**" % esc(home.name) if home else "your own server", N, B, B))
-                await inter.response.send_message(embed=e, view=TrustView(inter.user.id), ephemeral=True)
-                return
             await inter.response.send_message(embed=e, ephemeral=True)
             return
         e = help_category(inter.user, category.value) if category else help_overview(inter.user)
@@ -4066,11 +4141,13 @@ def register_7dtd(bot, k):
                             upload: Optional[bool] = None):
         if not await require(inter, bot.is_setup_admin, "Administrator permission"):
             return
-        if upload is not None:
+        if upload is not None and bot.is_home_admin(inter.user):      # uploads only happen in the home server
             bot.cfg.backup_upload = upload
             bot.cfg.save("BACKUP_UPLOAD", "true" if upload else "false")
-        bot.cfg.backup_channel = channel.id if channel else 0
-        bot.cfg.save("BACKUP_CHANNEL_ID", channel.id if channel else "")
+        here = bot.gs(inter.guild)
+        here.backup_channel = channel.id if channel else 0
+        here.save("BACKUP_CHANNEL_ID", channel.id if channel else "")
+        uploads = bot.cfg.backup_upload and bot.is_home(inter.guild)
         if not channel:
             await inter.response.send_message(embed=ok_embed("Backup channel turned off",
                                                              "Backups are still made and kept on the server."))
@@ -4078,7 +4155,7 @@ def register_7dtd(bot, k):
         await inter.response.send_message(embed=ok_embed("Backup channel set", (
             "World backups are posted in %s%s.\nThe server keeps them too: every %sh (when someone played), "
             "the newest %d plus one per day for a week.%s") % (
-            channel.mention, " with the files when they fit" if bot.cfg.backup_upload else "",
+            channel.mention, " with the files when they fit" if uploads else "",
             bot.cfg.backup_hours, bot.cfg.backup_keep, missing_perms(channel))))
 
     @setup.command(name="info", description="Show a live server info display in a channel (empty = off)")
@@ -4090,6 +4167,9 @@ def register_7dtd(bot, k):
         if not await require(inter, bot.is_setup_admin, "Administrator permission"):
             return
         c = bot.cfg
+        here = bot.gs(inter.guild)          # each Discord server has its own display
+        if (address is not None or show_password is not None) and not bot.is_home_admin(inter.user):
+            address = show_password = None   # address and password visibility are set in the home server
         if address is not None:
             c.server_address = address.strip()
             c.save("SERVER_ADDRESS", c.server_address)
@@ -4098,18 +4178,18 @@ def register_7dtd(bot, k):
             c.save("SHOW_PASSWORD", "true" if show_password else "false")
         if channel is None:
             if address is None and show_password is None:
-                c.info_channel, c.info_message = 0, 0
-                c.save("INFO_CHANNEL_ID", "")
-                c.save("INFO_MESSAGE_ID", "")
+                here.info_channel, here.info_message = 0, 0
+                here.save("INFO_CHANNEL_ID", "")
+                here.save("INFO_MESSAGE_ID", "")
                 await inter.response.send_message(embed=ok_embed("Info display turned off"))
             else:
                 await inter.response.send_message(embed=ok_embed("Info display updated"))
                 await bot.refresh_info()
             return
-        if channel.id != c.info_channel:
-            c.info_channel, c.info_message = channel.id, 0
-            c.save("INFO_CHANNEL_ID", channel.id)
-            c.save("INFO_MESSAGE_ID", "")
+        if channel.id != here.info_channel:
+            here.info_channel, here.info_message = channel.id, 0
+            here.save("INFO_CHANNEL_ID", channel.id)
+            here.save("INFO_MESSAGE_ID", "")
         warn = ""
         if c.show_password and xml_props(find_server_config(c)).get("ServerPassword"):
             warn = "\n\n\U0001F511 The server password is shown there: everyone who can see %s can read it." % channel.mention
@@ -4122,19 +4202,6 @@ def register_7dtd(bot, k):
 def register_bot(bot, k):
     botg, B, require, by = k.botg, k.B, k.require, k.by
     set_channel = k.set_channel
-
-    @botg.command(name="trust-server", description="All commands in this Discord server, or only /lol and /help")
-    @app_commands.describe(trusted="True = all commands here (its admins get admin commands), False = public only")
-    async def trust_server(inter: discord.Interaction, trusted: bool = True):
-        if not await require(inter, lambda u: u.id in bot.owner_ids, "to be the bot's owner"):
-            return
-        if bot.is_home(inter.guild):
-            await inter.response.send_message(embed=info_embed("\U0001F3E0 Home server", (
-                "This is the bot's home server: all commands always work here.")), ephemeral=True)
-            return
-        await inter.response.defer(ephemeral=True)
-        await bot.set_trusted(inter.guild, trusted)
-        await inter.followup.send(embed=k.trust_embed(inter.guild, trusted), ephemeral=True)
 
     @botg.command(name="update", description="Update this bot to its newest version (server owner)")
     @app_commands.describe(check_only="Only check, don't install",
@@ -4224,8 +4291,9 @@ def register_bot(bot, k):
     async def setup_role(inter: discord.Interaction, role: Optional[discord.Role] = None):
         if not await require(inter, bot.is_setup_admin, "Administrator permission"):
             return
-        bot.cfg.admin_role = role.id if role else 0
-        bot.cfg.save("ADMIN_ROLE_ID", role.id if role else "")
+        here = bot.gs(inter.guild)         # each Discord server has its own admin role
+        here.admin_role = role.id if role else 0
+        here.save("ADMIN_ROLE_ID", role.id if role else "")
         await inter.response.send_message(embed=ok_embed(
             "Admin role set", role.mention if role else "Anyone with the **Manage Server** permission"))
 
@@ -4248,15 +4316,21 @@ def register_bot(bot, k):
         def ch(cid):
             return "<#%d>" % cid if cid else "*off*"
         c = bot.cfg
-        e = discord.Embed(title="⚙ Bot settings", color=BLURPLE)
-        e.add_field(name="Console channel", value=ch(c.console_channel))
-        e.add_field(name="Chat channel", value=ch(c.chat_channel))
-        e.add_field(name="Shell channel", value=ch(c.shell_channel))
-        e.add_field(name="Admin role", value="<@&%d>" % c.admin_role if c.admin_role else "Manage Server permission")
-        e.add_field(name="Shell users", value=" ".join("<@%d>" % u for u in sorted(c.shell_users)) or "server owner only")
+        here = bot.gs(inter.guild)
+        e = discord.Embed(title="⚙ Bot settings", color=BLURPLE, description=(
+            "Channels and admin role below are for **this** Discord server%s." % (
+                "" if bot.is_home(inter.guild) else "; your other server has its own")))
+        e.add_field(name="Console channel", value=ch(here.console_channel))
+        e.add_field(name="Chat channel", value=ch(here.chat_channel))
+        e.add_field(name="Admin role", value="<@&%d>" % here.admin_role if here.admin_role else "Manage Server permission")
+        e.add_field(name="Backups channel", value=ch(here.backup_channel))
+        e.add_field(name="Info display", value=ch(here.info_channel))
+        if bot.can_shell(inter.user):
+            e.add_field(name="Shell channel", value=ch(c.shell_channel) if bot.get_channel(c.shell_channel) is None
+                        or bot.get_channel(c.shell_channel).guild.id == getattr(inter.guild, "id", 0)
+                        else "*in your home server*")
+            e.add_field(name="Shell users", value=" ".join("<@%d>" % u for u in sorted(c.shell_users)) or "server owner only")
         e.add_field(name="Start from Discord", value="✅ set up" if c.start_cmd else "❌ not set up")
-        e.add_field(name="Backups channel", value=ch(c.backup_channel))
-        e.add_field(name="Info display", value=ch(c.info_channel))
         e.add_field(name="Status facts", value="every %d min" % c.status_minutes if c.status_facts else "off")
         e.add_field(name="World backups", value="every %sh · %d kept" % (c.backup_hours, len(list_backups(c)))
                     if c.backup_hours > 0 else "off")
@@ -4274,7 +4348,7 @@ def register_bot(bot, k):
                            minutes="Minutes between new facts (5-1440, default 60)")
     async def setup_status(inter: discord.Interaction, enabled: Optional[bool] = None,
                            minutes: Optional[app_commands.Range[int, 5, 1440]] = None):
-        if not await require(inter, bot.is_setup_admin, "Administrator permission"):
+        if not await require(inter, bot.is_home_admin, "Administrator permission in the bot's home server"):
             return
         c = bot.cfg
         if enabled is not None:

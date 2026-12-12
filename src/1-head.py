@@ -40,7 +40,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.5.3"
+BOT_VERSION = "2.6.0"
 
 # --------------------------------------------------------------------------- config
 

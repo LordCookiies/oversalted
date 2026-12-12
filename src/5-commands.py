@@ -83,17 +83,20 @@ def register_commands(bot):
     }
 
     async def set_channel(inter, key, attr, channel, label):
-        others = {"console_channel": "console", "chat_channel": "chat", "shell_channel": "shell"}
+        # the shell channel is one for the whole bot; the others belong to this Discord server
+        st = bot.cfg if attr == "shell_channel" else bot.gs(inter.guild)
+        here = bot.gs(inter.guild)
         if channel:
-            for other_attr, other_label in others.items():
-                if other_attr != attr and getattr(bot.cfg, other_attr) == channel.id:
+            for other_attr, other_label, other in (("console_channel", "console", here), ("chat_channel", "chat", here),
+                                                   ("shell_channel", "shell", bot.cfg)):
+                if other_attr != attr and getattr(other, other_attr) == channel.id:
                     await inter.response.send_message(embed=err_embed(
                         "%s is already the **%s** channel. Use a different channel." % (channel.mention, other_label)),
                         ephemeral=True)
                     return False
         value = channel.id if channel else 0
-        setattr(bot.cfg, attr, value)
-        bot.cfg.save(key, value or "")
+        setattr(st, attr, value)
+        st.save(key, value or "")
         if channel:
             await inter.response.send_message(embed=ok_embed("%s channel set" % label, "Now using %s%s" % (
                 channel.mention, missing_perms(channel))))
@@ -152,6 +155,8 @@ def register_help(bot, k):
         HELP_CATEGORIES.append(("lol", "\u2694", "League of Legends",
                                 "Champions, items, custom teams, ranks, live games, leaderboard", LOL_CMDS))
     OWNER_CMDS = set(g("backup restore"))
+    # owner-level commands that affect every server: only the bot's owner / home server owner
+    GLOBAL_CMDS = OWNER_CMDS | {"%s %s" % (B, x) for x in ("update", "shell", "shell-user", "status-line")}
     EVERYONE_CMDS = {H, "%s settings" % B} | set(g("status", "players", "info", "slap")) | set(LOL_CMDS[:-1])
     GAME_CONSOLE = [
         ("saveworld", "save the world right now"),
@@ -176,7 +181,9 @@ def register_help(bot, k):
             return "owner"
         return "all" if path in EVERYONE_CMDS else "admin"
 
-    def help_allowed(user, level):
+    def help_allowed(user, level, path=""):
+        if level == "owner" and path in GLOBAL_CMDS:
+            return bot.is_owner(user) or (path.endswith("status-line") and bot.is_home_admin(user))
         return level == "all" or (level == "admin" and bot.is_admin(user)) or bot.is_setup_admin(user)
 
     def help_commands():
@@ -231,7 +238,7 @@ def register_help(bot, k):
                 e.add_field(name="\u2501\u2501 \u2694 League of Legends \u2501\u2501", inline=False,
                             value="Champions, teams and ranks, under `/%s`" % LC)
             have = [p for p in paths if p in cmds]
-            mine = sum(1 for p in have if help_allowed(user, help_level(p)))
+            mine = sum(1 for p in have if help_allowed(user, help_level(p), p))
             e.add_field(name="%s %s" % (emoji, title),
                         value="%s\n*%d command%s%s*" % (summary, len(have), "" if len(have) == 1 else "s",
                                                        "" if mine == len(have) else ", %d for you" % mine))
@@ -248,6 +255,8 @@ def register_help(bot, k):
             e.set_footer(text="Player names with spaces go in \"quotes\" · bot v%s" % BOT_VERSION)
             return e
         if key == "auto":
+            here = bot.gs(getattr(user, "guild", None))
+
             def ch(cid):
                 if not cid:
                     return "*not set*"
@@ -258,11 +267,11 @@ def register_help(bot, k):
                 return "<#%d>" % cid
             c = bot.cfg
             e = discord.Embed(title="\U0001F4E1 Channels & automatic messages", color=TEAL)
-            rows = [(c.console_channel, "console", "live server log; admins type game commands here"),
-                    (c.chat_channel, "chat", "talk with players in game"),
+            rows = [(here.console_channel, "console", "live server log; admins type game commands here"),
+                    (here.chat_channel, "chat", "talk with players in game"),
                     (c.shell_channel, "shell", "a shell on the server (owner only)"),
-                    (c.info_channel, "info", "live display: address, password, players, stats"),
-                    (c.backup_channel, "backups", "world backup reports and files")]
+                    (here.info_channel, "info", "live display: address, password, players, stats"),
+                    (here.backup_channel, "backups", "world backup reports and files")]
             if not bot.can_shell(user):
                 rows = [r for r in rows if r[1] != "shell"]
             e.add_field(name="Channels", inline=False, value="\n".join(
@@ -292,7 +301,7 @@ def register_help(bot, k):
                 usage, desc = cmds[p]
                 level = help_level(p)
                 icon = {"admin": " \U0001F512", "owner": " \U0001F451"}.get(level, "")
-                lock = "" if help_allowed(user, level) else " *(not for you)*"
+                lock = "" if help_allowed(user, level, p) else " *(not for you)*"
                 lines.append("`%s`%s%s\n ↳ %s" % (usage, icon, lock, desc))
             e = discord.Embed(title="%s %s" % (emoji, title), color=TEAL,
                               description="*%s*\n\n%s" % (summary, "\n".join(lines)))
@@ -319,34 +328,6 @@ def register_help(bot, k):
             e = help_overview(inter.user) if key == "home" else help_category(inter.user, key)
             await inter.response.edit_message(embed=e, view=self)
 
-    class TrustView(discord.ui.View):
-        def __init__(self, owner_id):
-            super().__init__(timeout=600)
-            self.owner_id = owner_id
-
-        @discord.ui.button(label="Turn on all commands here", emoji="\U0001F513", style=discord.ButtonStyle.primary)
-        async def trust(self, inter: discord.Interaction, button: discord.ui.Button):
-            if inter.user.id != self.owner_id or inter.user.id not in bot.owner_ids or not inter.guild:
-                await inter.response.send_message(embed=err_embed("Only the bot's owner can do this."), ephemeral=True)
-                return
-            await inter.response.defer(ephemeral=True)
-            await bot.set_trusted(inter.guild, True)
-            button.disabled = True
-            await inter.edit_original_response(view=self)
-            await inter.followup.send(embed=trust_embed(inter.guild, True), ephemeral=True)
-
-    def trust_embed(guild, trusted):
-        if not trusted:
-            return ok_embed("Public commands only in %s" % guild.name, "Only `/%s` and `/%s` stay here." % (
-                bot.cfg.lol_command, H))
-        return ok_embed("All commands on in %s" % guild.name, (
-            "Press **Ctrl+R** if you don't see `/%s` yet.\n\nPeople with *Manage Server* here can use the admin "
-            "commands. Setup, restores, `/%s` and the shell stay yours.\n\nWant the game chat or the info display "
-            "in this server? Run `/%s setup chat` or `/%s setup info` here (each channel lives in one server).") % (
-            N, B, N, N))
-
-    k.trust_embed = trust_embed
-
     @bot.tree.command(name=H, description="All commands of this bot by category, with a menu to browse them")
     @app_commands.describe(category="Jump straight to a category")
     @app_commands.choices(category=[app_commands.Choice(name=t, value=k) for k, _, t, _, _ in HELP_CATEGORIES] + [
@@ -354,21 +335,9 @@ def register_help(bot, k):
         app_commands.Choice(name="Channels & automatic", value="auto")])
     async def help_cmd(inter: discord.Interaction, category: Optional[app_commands.Choice[str]] = None):
         if not bot.is_trusted(inter.guild):
-            # another Discord server: only the public commands exist there
+            # a Discord server without the bot's owner: only the public commands exist there
             e = help_category(inter.user, "lol") if bot.cfg.lol_enabled else info_embed(
                 "\U0001F916 Help", "This bot's commands work in its own server.")
-            if inter.user.id in bot.owner_ids and inter.guild:     # only the bot's owner sees this
-                home = bot.get_guild(bot.cfg.home_guild)
-                e.add_field(name="\U0001F451 Only you see this", inline=False, value=(
-                    "Here the bot only has the public commands. Press the button to turn on **all** commands in "
-                    "**%s** too, like in %s:\n"
-                    "• players get `/%s status`, `players`, `info`, `slap`…\n"
-                    "• people with *Manage Server* here get the admin commands (kick, ban, restart, announce…)\n"
-                    "• setup, restoring backups, `/%s` and the shell stay **only yours**\n"
-                    "Undo any time with `/%s trust-server trusted:False`.") % (
-                    esc(inter.guild.name), "**%s**" % esc(home.name) if home else "your own server", N, B, B))
-                await inter.response.send_message(embed=e, view=TrustView(inter.user.id), ephemeral=True)
-                return
             await inter.response.send_message(embed=e, ephemeral=True)
             return
         e = help_category(inter.user, category.value) if category else help_overview(inter.user)
