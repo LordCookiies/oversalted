@@ -527,7 +527,7 @@ class Bridge(discord.Client):
             owned = self.owned_commands()
             mine = []
             public = {self.cfg.help_command, self.cfg.lol_command}
-            home = self.is_home(guild)
+            home = self.is_trusted(guild)
             if not home:     # remove game/bot commands we may have added here before
                 for c in list(existing):
                     if c.get("name") in owned and c.get("name") not in public:
@@ -596,24 +596,19 @@ class Bridge(discord.Client):
         c.save("HOME_GUILD_ID", home.id)
         log.info("Home Discord server: %s (%s)", home.name, home.id)
 
-    HOME_SETTINGS = (("CONSOLE_CHANNEL_ID", "console_channel"), ("CHAT_CHANNEL_ID", "chat_channel"),
-                     ("SHELL_CHANNEL_ID", "shell_channel"), ("INFO_CHANNEL_ID", "info_channel"),
-                     ("INFO_MESSAGE_ID", "info_message"), ("BACKUP_CHANNEL_ID", "backup_channel"),
-                     ("ADMIN_ROLE_ID", "admin_role"))
+    def is_trusted(self, guild):
+        """The home server, or another server the bot's owner opened up: all commands work there."""
+        gid = getattr(guild, "id", guild)
+        return self.is_home(gid) or (bool(gid) and gid in self.cfg.trusted_guilds)
 
-    async def move_home(self, guild):
-        """Make this Discord server the bot's home. The old server's channels and admin role are forgotten
-        (they belong to the old server); game and bot commands move here and leave the old server."""
+    async def set_trusted(self, guild, trusted):
         c = self.cfg
-        old = c.home_guild
-        c.home_guild = guild.id
-        c.save("HOME_GUILD_ID", guild.id)
-        for key, attr in self.HOME_SETTINGS:
-            setattr(c, attr, 0)
-            c.save(key, "")
-        log.info("Home Discord server moved from %s to %s (%s)", old, guild.name, guild.id)
-        for g in list(self.guilds):
-            await self.sync_guild(g)
+        c.trusted_guilds.discard(guild.id)
+        if trusted:
+            c.trusted_guilds.add(guild.id)
+        c.save("TRUSTED_GUILD_IDS", ",".join(str(g) for g in sorted(c.trusted_guilds)))
+        log.info("All commands %s in %s (%s)", "on" if trusted else "off", guild.name, guild.id)
+        await self.sync_guild(guild)
 
     def is_owner(self, user):
         """The bot's owner, or the owner of the bot's home Discord server."""
@@ -628,8 +623,11 @@ class Bridge(discord.Client):
     def is_admin(self, member):
         if self.is_setup_admin(member):
             return True
-        if not isinstance(member, discord.Member) or not self.is_home(member.guild):
+        if not isinstance(member, discord.Member) or not self.is_trusted(member.guild):
             return False
+        if not self.is_home(member.guild):       # another trusted server: its own admins
+            p = member.guild_permissions
+            return p.administrator or p.manage_guild
         if self.cfg.admin_role:
             return any(r.id == self.cfg.admin_role for r in member.roles)
         return member.guild_permissions.manage_guild
@@ -934,7 +932,7 @@ class Bridge(discord.Client):
     async def check_guild(self, inter):
         """Second lock (the commands aren't even registered there): game and bot commands only in the home server."""
         root = inter.command.root_parent or inter.command if inter.command else None
-        if root is None or root.name in (self.cfg.help_command, self.cfg.lol_command) or self.is_home(inter.guild):
+        if root is None or root.name in (self.cfg.help_command, self.cfg.lol_command) or self.is_trusted(inter.guild):
             return True
         if inter.user.id in self.owner_ids:
             return True

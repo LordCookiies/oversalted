@@ -5,6 +5,19 @@ def register_bot(bot, k):
     botg, B, require, by = k.botg, k.B, k.require, k.by
     set_channel = k.set_channel
 
+    @botg.command(name="trust-server", description="All commands in this Discord server, or only /lol and /help")
+    @app_commands.describe(trusted="True = all commands here (its admins get admin commands), False = public only")
+    async def trust_server(inter: discord.Interaction, trusted: bool = True):
+        if not await require(inter, lambda u: u.id in bot.owner_ids, "to be the bot's owner"):
+            return
+        if bot.is_home(inter.guild):
+            await inter.response.send_message(embed=info_embed("\U0001F3E0 Home server", (
+                "This is the bot's home server: all commands always work here.")), ephemeral=True)
+            return
+        await inter.response.defer(ephemeral=True)
+        await bot.set_trusted(inter.guild, trusted)
+        await inter.followup.send(embed=k.trust_embed(inter.guild, trusted), ephemeral=True)
+
     @botg.command(name="update", description="Update this bot to its newest version (server owner)")
     @app_commands.describe(check_only="Only check, don't install",
                            file="Optional: a new install.sh to install (instead of downloading it)")

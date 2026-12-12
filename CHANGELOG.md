@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.5.3
+- Use the bot fully in more than one Discord server. In another server, the bot's owner types `/help` and presses **Turn on all commands here** (undo: `/bot trust-server trusted:False`). Your home server keeps working exactly as before.
+  - Players there get the player commands, people with *Manage Server* there get the admin commands.
+  - Setup, restoring backups, `/bot` and the shell stay with the bot's owner only.
+  - Each channel (console, chat, info, backups, shell) can be in either server: run its `/7dtd setup …` in the server where you want it.
+- Replaces the "Make this the home server" button from 2.5.2.
+- `/help` shows channels from another server as text, and hides the shell channel from people who can't use it.
+
 ## 2.5.2
 - `/help` in a server that isn't the bot's home now only shows the League commands, also for the bot's owner (it showed the home server's channels).
 - Moving to another Discord server: in that server, `/help` gives the bot's owner a **Make this the home server** button. The game and bot commands move there and leave the old server; the old channels and admin role are forgotten, so you pick them again with `/7dtd setup`.
