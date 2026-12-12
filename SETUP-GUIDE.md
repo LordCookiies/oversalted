@@ -307,3 +307,5 @@ The bot already protects itself: cooldowns on heavy commands, a chat limit of 5 
 4. Copy the **Generated URL** at the bottom and send it to your friend. They open it and pick their server.
 
 In that server the bot only has `/lol` and `/help`. The game server, backups, console and shell stay in your own server; the owner and admins of the other server can't use them. Your home server is found by itself (the one with the bot's channels) and saved as `HOME_GUILD_ID`.
+
+**Moving the bot to a new home server** (e.g. from a test server): add the bot to the new server, type `/help` there and press **Make this the home server** (only the bot's owner sees it). Then set the channels again with `/7dtd setup console`, `chat`, `info`, `backups` and `/bot shell`.

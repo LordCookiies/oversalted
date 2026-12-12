@@ -312,16 +312,44 @@ def register_help(bot, k):
             e = help_overview(inter.user) if key == "home" else help_category(inter.user, key)
             await inter.response.edit_message(embed=e, view=self)
 
+    class MoveHomeView(discord.ui.View):
+        def __init__(self, owner_id):
+            super().__init__(timeout=600)
+            self.owner_id = owner_id
+
+        @discord.ui.button(label="Make this the home server", emoji="\U0001F3E0", style=discord.ButtonStyle.danger)
+        async def move(self, inter: discord.Interaction, button: discord.ui.Button):
+            if inter.user.id != self.owner_id or inter.user.id not in bot.owner_ids or not inter.guild:
+                await inter.response.send_message(embed=err_embed("Only the bot's owner can do this."), ephemeral=True)
+                return
+            await inter.response.defer(ephemeral=True)
+            await bot.move_home(inter.guild)
+            button.disabled = True
+            await inter.edit_original_response(view=self)
+            await inter.followup.send(embed=ok_embed("This is now the home server", (
+                "The game server commands are added here and removed from the old server (press **Ctrl+R** if you "
+                "don't see them yet).\n\nNext: pick the channels here with `/%s setup console`, `chat`, `info` and "
+                "`backups`, and `/%s shell` for the shell channel.") % (N, B)), ephemeral=True)
+
     @bot.tree.command(name=H, description="All commands of this bot by category, with a menu to browse them")
     @app_commands.describe(category="Jump straight to a category")
     @app_commands.choices(category=[app_commands.Choice(name=t, value=k) for k, _, t, _, _ in HELP_CATEGORIES] + [
         app_commands.Choice(name="Game console commands", value="console"),
         app_commands.Choice(name="Channels & automatic", value="auto")])
     async def help_cmd(inter: discord.Interaction, category: Optional[app_commands.Choice[str]] = None):
-        if not bot.is_home(inter.guild) and inter.user.id not in bot.owner_ids:
+        if not bot.is_home(inter.guild):
             # another Discord server: only the public commands exist there
             e = help_category(inter.user, "lol") if bot.cfg.lol_enabled else info_embed(
                 "\U0001F916 Help", "This bot's commands work in its own server.")
+            if inter.user.id in bot.owner_ids and inter.guild:     # only the bot's owner sees this
+                home = bot.get_guild(bot.cfg.home_guild)
+                e.add_field(name="\U0001F451 Only you see this", inline=False, value=(
+                    "This isn't the bot's home server%s. Here it only has the public commands.\n"
+                    "Press the button to make **%s** the home: the game server commands (`/%s`, `/%s`) move here "
+                    "and leave the old server. You then pick the channels again with `/%s setup`.") % (
+                    " (that's **%s**)" % esc(home.name) if home else "", esc(inter.guild.name), N, B, N))
+                await inter.response.send_message(embed=e, view=MoveHomeView(inter.user.id), ephemeral=True)
+                return
             await inter.response.send_message(embed=e, ephemeral=True)
             return
         e = help_category(inter.user, category.value) if category else help_overview(inter.user)

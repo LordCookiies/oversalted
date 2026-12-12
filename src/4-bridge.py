@@ -529,7 +529,7 @@ class Bridge(discord.Client):
             public = {self.cfg.help_command, self.cfg.lol_command}
             home = self.is_home(guild)
             if not home:     # remove game/bot commands we may have added here before
-                for c in existing:
+                for c in list(existing):
                     if c.get("name") in owned and c.get("name") not in public:
                         await self.http.delete_guild_command(self.application_id, guild.id, c["id"])
                         names.discard(c.get("name"))
@@ -595,6 +595,25 @@ class Bridge(discord.Client):
         c.home_guild = home.id
         c.save("HOME_GUILD_ID", home.id)
         log.info("Home Discord server: %s (%s)", home.name, home.id)
+
+    HOME_SETTINGS = (("CONSOLE_CHANNEL_ID", "console_channel"), ("CHAT_CHANNEL_ID", "chat_channel"),
+                     ("SHELL_CHANNEL_ID", "shell_channel"), ("INFO_CHANNEL_ID", "info_channel"),
+                     ("INFO_MESSAGE_ID", "info_message"), ("BACKUP_CHANNEL_ID", "backup_channel"),
+                     ("ADMIN_ROLE_ID", "admin_role"))
+
+    async def move_home(self, guild):
+        """Make this Discord server the bot's home. The old server's channels and admin role are forgotten
+        (they belong to the old server); game and bot commands move here and leave the old server."""
+        c = self.cfg
+        old = c.home_guild
+        c.home_guild = guild.id
+        c.save("HOME_GUILD_ID", guild.id)
+        for key, attr in self.HOME_SETTINGS:
+            setattr(c, attr, 0)
+            c.save(key, "")
+        log.info("Home Discord server moved from %s to %s (%s)", old, guild.name, guild.id)
+        for g in list(self.guilds):
+            await self.sync_guild(g)
 
     def is_owner(self, user):
         """The bot's owner, or the owner of the bot's home Discord server."""
