@@ -427,7 +427,7 @@ class GuildSettings:
     """Channels and admin role of one Discord server other than the home server (the home server's are in
     config.env). Same attribute names and save() as Config, so code can use either."""
     KEYS = {"CONSOLE_CHANNEL_ID": "console_channel", "CHAT_CHANNEL_ID": "chat_channel",
-            "INFO_CHANNEL_ID": "info_channel", "INFO_MESSAGE_ID": "info_message",
+            "INFO_CHANNEL_ID": "info_channel", "INFO_MESSAGE_ID": "info_message", "SHELL_CHANNEL_ID": "shell_channel",
             "BACKUP_CHANNEL_ID": "backup_channel", "ADMIN_ROLE_ID": "admin_role"}
     FILE = "guilds.json"
 
@@ -477,7 +477,8 @@ class Bridge(discord.Client):
         self.shell_buf = ""
         self.shell_last = 0.0
         self.dropped = 0
-        self.owner_ids = set()
+        self.owner_ids = set(cfg.extra_owners)
+        self.shell_out = 0              # channel the running shell command came from
         self._announced = None
         self._warned = set()
         self.guild_settings = {}
@@ -518,9 +519,9 @@ class Bridge(discord.Client):
         try:
             info = await self.application_info()
             if info.team:
-                self.owner_ids = {m.id for m in info.team.members}
+                self.owner_ids = {m.id for m in info.team.members} | self.cfg.extra_owners
             elif info.owner:
-                self.owner_ids = {info.owner.id}
+                self.owner_ids = {info.owner.id} | self.cfg.extra_owners
         except Exception:
             log.warning("Could not read the bot's owner", exc_info=True)
         if not (self.cfg.console_channel or self.cfg.chat_channel):
@@ -564,7 +565,8 @@ class Bridge(discord.Client):
                     self._global_names = set()
             owned = self.owned_commands()
             mine = []
-            public = {self.cfg.help_command, self.cfg.lol_command}
+            # outside the allowed servers: nothing at all (or only /lol and /help when no list is set)
+            public = set() if self.cfg.allowed_guilds else {self.cfg.help_command, self.cfg.lol_command}
             home = self.is_trusted(guild)
             if not home:     # remove game/bot commands we may have added here before
                 for c in list(existing):
@@ -655,7 +657,7 @@ class Bridge(discord.Client):
     def all_settings(self):
         """Settings of every server where all commands work: the home server first."""
         out = [self.cfg]
-        for gid in sorted(self.cfg.trusted_guilds):
+        for gid in sorted(self.cfg.allowed_guilds or self.cfg.trusted_guilds):
             if not self.is_home(gid) and self.get_guild(gid) is not None:
                 out.append(self.gs(gid))
         return out
@@ -674,7 +676,7 @@ class Bridge(discord.Client):
 
     async def auto_trust(self, guild):
         """All commands in a server the bot's owner is a member of; elsewhere only the public ones."""
-        if self.is_trusted(guild) or not self.owner_ids:
+        if self.cfg.allowed_guilds or self.is_trusted(guild) or not self.owner_ids:
             return
         for uid in self.owner_ids:
             try:
@@ -689,6 +691,8 @@ class Bridge(discord.Client):
     def is_trusted(self, guild):
         """The home server, or another server the bot's owner opened up: all commands work there."""
         gid = getattr(guild, "id", guild)
+        if self.cfg.allowed_guilds:
+            return gid in self.cfg.allowed_guilds
         return self.is_home(gid) or (bool(gid) and gid in self.cfg.trusted_guilds)
 
     def is_owner(self, user):
@@ -867,7 +871,7 @@ class Bridge(discord.Client):
         if not text:
             return
         self.shell_buf = rest
-        ch = self.channel(self.cfg.shell_channel, "shell")
+        ch = self.channel(self.shell_out or self.cfg.shell_channel, "shell")
         if not ch:
             return
         # one embed per finished command: output + "exit code · folder" footer
@@ -1025,12 +1029,12 @@ class Bridge(discord.Client):
     async def check_guild(self, inter):
         """Second lock (the commands aren't even registered there): game and bot commands only in the home server."""
         root = inter.command.root_parent or inter.command if inter.command else None
-        if root is None or root.name in (self.cfg.help_command, self.cfg.lol_command) or self.is_trusted(inter.guild):
+        public = () if self.cfg.allowed_guilds else (self.cfg.help_command, self.cfg.lol_command)
+        if root is None or root.name in public or self.is_trusted(inter.guild):
             return True
-        if inter.user.id in self.owner_ids:
+        if inter.user.id in self.owner_ids and not self.cfg.allowed_guilds:
             return True
-        await inter.response.send_message(embed=err_embed("This command only works in the bot's own server."),
-                                          ephemeral=True)
+        await inter.response.send_message(embed=err_embed("This bot doesn't work in this server."), ephemeral=True)
         return False
 
     async def on_command_error(self, inter, error):
@@ -1573,7 +1577,7 @@ class Bridge(discord.Client):
 
     async def publish_backup(self, b, by_text=""):
         for ch in self.channels("backup_channel", "backups"):
-            await self.publish_backup_in(ch, b, by_text, self.is_home(getattr(ch, "guild", None)))
+            await self.publish_backup_in(ch, b, by_text, True)
 
     async def publish_backup_in(self, ch, b, by_text, may_upload):
         n = len(list_backups(self.cfg))
@@ -1808,13 +1812,12 @@ class Bridge(discord.Client):
         if message.author.bot or message.webhook_id:
             return
         cid = message.channel.id
-        if cid == self.cfg.shell_channel:
-            await self.handle_shell_input(message)
-            return
         if not message.guild or not self.is_trusted(message.guild):
             return
         st = self.gs(message.guild)
-        if cid == st.console_channel:
+        if cid == st.shell_channel:
+            await self.handle_shell_input(message)
+        elif cid == st.console_channel:
             await self.handle_console_input(message)
         elif cid == st.chat_channel:
             await self.handle_chat_input(message)
@@ -1898,6 +1901,7 @@ class Bridge(discord.Client):
             await message.reply(embed=shell_help_embed())
             return
         log.info("Shell command from %s: %s", message.author, text)
+        self.shell_out = message.channel.id       # the output goes back to this server's shell channel
         await self.shell.run(text)
         await message.add_reaction("✅")
 

@@ -84,11 +84,10 @@ def register_commands(bot):
 
     async def set_channel(inter, key, attr, channel, label):
         # the shell channel is one for the whole bot; the others belong to this Discord server
-        st = bot.cfg if attr == "shell_channel" else bot.gs(inter.guild)
-        here = bot.gs(inter.guild)
+        st = here = bot.gs(inter.guild)      # every Discord server has its own channels
         if channel:
             for other_attr, other_label, other in (("console_channel", "console", here), ("chat_channel", "chat", here),
-                                                   ("shell_channel", "shell", bot.cfg)):
+                                                   ("shell_channel", "shell", here)):
                 if other_attr != attr and getattr(other, other_attr) == channel.id:
                     await inter.response.send_message(embed=err_embed(
                         "%s is already the **%s** channel. Use a different channel." % (channel.mention, other_label)),
@@ -269,7 +268,7 @@ def register_help(bot, k):
             e = discord.Embed(title="\U0001F4E1 Channels & automatic messages", color=TEAL)
             rows = [(here.console_channel, "console", "live server log; admins type game commands here"),
                     (here.chat_channel, "chat", "talk with players in game"),
-                    (c.shell_channel, "shell", "a shell on the server (owner only)"),
+                    (here.shell_channel, "shell", "a shell on the server (owner only)"),
                     (here.info_channel, "info", "live display: address, password, players, stats"),
                     (here.backup_channel, "backups", "world backup reports and files")]
             if not bot.can_shell(user):

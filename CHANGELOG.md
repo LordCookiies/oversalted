@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.6.1
+- `ALLOWED_GUILD_IDS`: the only Discord servers the bot works in. Every one of them gets all commands, each with its own setup; any other server gets nothing (the bot doesn't leave it, so a bot sharing the token keeps working).
+- `OWNER_IDS`: Discord user IDs that always have owner rights in those servers.
+- Each server can have its own shell channel (`/bot shell`); output goes back to the channel the command came from.
+- Backup files are uploaded in every server's backups channel.
+
 ## 2.6.0
 - **The bot works fully in more than one Discord server, each with its own setup.** No buttons:
   - In every server you (the bot's owner) are a member of, all commands work. Each server has its **own** console, chat, info and backups channels and its **own** admin role (`/7dtd setup …`, `/bot admin-role` in that server). Settings of other servers are kept in `guilds.json`; the home server's stay in `config.env`.

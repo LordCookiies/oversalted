@@ -210,6 +210,8 @@ Most settings change from Discord with `/7dtd setup …` and `/bot …`. The res
 | `STATUS_FACTS` | `true` | A new server fact or stat in the bot's status line |
 | `STATUS_MINUTES` | `60` | Minutes between new status facts |
 | `HOME_GUILD_ID` | *(automatic)* | Your Discord server. Other servers only get `/lol` and `/help` |
+| `ALLOWED_GUILD_IDS` | *(empty)* | The only Discord servers the bot works in (IDs, comma separated). Each gets all commands, set up on its own |
+| `OWNER_IDS` | *(empty)* | Discord user IDs that always have owner rights |
 | `TRUSTED_GUILD_IDS` | *(automatic)* | Other servers where all commands work (servers you're a member of) |
 | `RIOT_API_KEY` | *(empty)* | Riot key for `/lol profile`, `live`, `rotation`, `leaderboard` (Part J) |
 | `LOL_REGION` | `euw1` | Default League server (`na1`, `eun1`, `kr`…) |

@@ -40,7 +40,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.6.0"
+BOT_VERSION = "2.6.1"
 
 # --------------------------------------------------------------------------- config
 
@@ -79,6 +79,11 @@ class Config:
         self.home_guild = get_int("HOME_GUILD_ID")
         # Other Discord servers where ALL commands work (their admins get admin commands, never owner ones)
         self.trusted_guilds = {int(x) for x in re.findall(r"\d+", get("TRUSTED_GUILD_IDS"))}
+        # The ONLY Discord servers the bot works in (all commands in each, every server set up on its own).
+        # Empty = the server with the bot's channels, plus servers the bot's owner is a member of.
+        self.allowed_guilds = {int(x) for x in re.findall(r"\d+", get("ALLOWED_GUILD_IDS"))}
+        # Discord user IDs that always have owner rights in every allowed server (besides the app's owner)
+        self.extra_owners = {int(x) for x in re.findall(r"\d+", get("OWNER_IDS"))}
         self.shell_users = {int(x) for x in re.findall(r"\d+", get("SHELL_USER_IDS"))}
         self.telnet_host = get("TELNET_HOST", "127.0.0.1")
         self.telnet_port = get_int("TELNET_PORT", 8081)

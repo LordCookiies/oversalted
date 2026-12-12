@@ -120,17 +120,14 @@ def register_bot(bot, k):
         c = bot.cfg
         here = bot.gs(inter.guild)
         e = discord.Embed(title="⚙ Bot settings", color=BLURPLE, description=(
-            "Channels and admin role below are for **this** Discord server%s." % (
-                "" if bot.is_home(inter.guild) else "; your other server has its own")))
+            "Channels and admin role below are for **this** Discord server; each server has its own."))
         e.add_field(name="Console channel", value=ch(here.console_channel))
         e.add_field(name="Chat channel", value=ch(here.chat_channel))
         e.add_field(name="Admin role", value="<@&%d>" % here.admin_role if here.admin_role else "Manage Server permission")
         e.add_field(name="Backups channel", value=ch(here.backup_channel))
         e.add_field(name="Info display", value=ch(here.info_channel))
         if bot.can_shell(inter.user):
-            e.add_field(name="Shell channel", value=ch(c.shell_channel) if bot.get_channel(c.shell_channel) is None
-                        or bot.get_channel(c.shell_channel).guild.id == getattr(inter.guild, "id", 0)
-                        else "*in your home server*")
+            e.add_field(name="Shell channel", value=ch(here.shell_channel))
             e.add_field(name="Shell users", value=" ".join("<@%d>" % u for u in sorted(c.shell_users)) or "server owner only")
         e.add_field(name="Start from Discord", value="✅ set up" if c.start_cmd else "❌ not set up")
         e.add_field(name="Status facts", value="every %d min" % c.status_minutes if c.status_facts else "off")
@@ -150,7 +147,7 @@ def register_bot(bot, k):
                            minutes="Minutes between new facts (5-1440, default 60)")
     async def setup_status(inter: discord.Interaction, enabled: Optional[bool] = None,
                            minutes: Optional[app_commands.Range[int, 5, 1440]] = None):
-        if not await require(inter, bot.is_home_admin, "Administrator permission in the bot's home server"):
+        if not await require(inter, bot.is_home_admin, "to be the bot's owner"):
             return
         c = bot.cfg
         if enabled is not None:

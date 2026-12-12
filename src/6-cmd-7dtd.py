@@ -486,7 +486,7 @@ def register_7dtd(bot, k):
         here = bot.gs(inter.guild)
         here.backup_channel = channel.id if channel else 0
         here.save("BACKUP_CHANNEL_ID", channel.id if channel else "")
-        uploads = bot.cfg.backup_upload and bot.is_home(inter.guild)
+        uploads = bot.cfg.backup_upload
         if not channel:
             await inter.response.send_message(embed=ok_embed("Backup channel turned off",
                                                              "Backups are still made and kept on the server."))

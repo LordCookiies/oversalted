@@ -839,6 +839,16 @@ AUTO_REPAIR=true
 ANTHROPIC_API_KEY=
 EOF
 fi
+if ! grep -q '^ALLOWED_GUILD_IDS=' "$APP_DIR/config.env"; then
+  cat >>"$APP_DIR/config.env" <<'EOF'
+
+# The only Discord servers the bot works in (server IDs, comma separated). Each gets ALL commands,
+# with its own channels and admin role. Empty = the server with the bot's channels.
+ALLOWED_GUILD_IDS=
+# Discord user IDs that always have owner rights (comma separated)
+OWNER_IDS=
+EOF
+fi
 if ! grep -q '^RIOT_API_KEY=' "$APP_DIR/config.env"; then
   cat >>"$APP_DIR/config.env" <<'EOF'
 
