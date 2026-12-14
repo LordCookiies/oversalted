@@ -733,20 +733,24 @@ class Bridge(discord.Client):
                 self.console_lines.popleft()
                 self.dropped += 1
             self.console_lines.append(line)
-        if not any(st.chat_channel for st in self.all_settings()):
-            return
+        relay = any(st.chat_channel for st in self.all_settings())
         m = CHAT_RE.search(line)
         if m:
             if m.group("src") == "-non-player-" or m.group("eid") == "-1":
                 return  # server messages, including our own relayed Discord chat
-            if m.group("to").lower() != "global" and not self.cfg.relay_all_chat:
+            self.stats.event("chat", m.group("name"))
+            if not relay or (m.group("to").lower() != "global" and not self.cfg.relay_all_chat):
                 return
             tag = "" if m.group("to").lower() == "global" else "*(%s)* " % m.group("to")
             self.chat_events.append(("chat", "%s**%s**: %s" % (tag, esc(m.group("name")), esc(m.group("msg")))))
             return
         m = GMSG_RE.search(line)
         if m:
-            self.chat_events.append(game_event(m.group("msg")))
+            d = PLAYER_EVENT_RE.match(m.group("msg"))
+            if d and d.group(2) not in ("joined the game", "left the game"):
+                self.stats.event("death", d.group(1), d.group(3) or None)
+            if relay:
+                self.chat_events.append(game_event(m.group("msg")))
 
     async def on_telnet_state(self, up, reason):
         if up:
@@ -1676,7 +1680,16 @@ class Bridge(discord.Client):
             return
         self._lp_cache = await self.telnet.run_command("lp", quiet=True)
         self._game_time = parse_time(await self.telnet.run_command("gettime", quiet=True))
-        if self.stats.update(self._lp_cache, self._game_time[0]):
+        day, hour = self._game_time[0], None
+        try:
+            hour = int(str(self._game_time[1]).split(":")[0])
+        except ValueError:
+            pass
+        bloodmoon = False
+        if day and hour is not None:
+            freq = int(xml_props(find_server_config(self.cfg)).get("BloodMoonFrequency") or 7) or 7
+            bloodmoon = (day % freq == 0 and hour >= 22) or (day > 1 and (day - 1) % freq == 0 and hour < 4)
+        if self.stats.update(self._lp_cache, day, hour, bloodmoon):
             self.players_since_backup = True
         if time.time() - self._version_at > 1800:
             self._version_at = time.time()

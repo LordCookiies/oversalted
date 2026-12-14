@@ -24,6 +24,7 @@ import asyncio
 import collections
 import getpass
 import logging
+import math
 import os
 import pwd
 import random
@@ -40,7 +41,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.6.1"
+BOT_VERSION = "2.7.0"
 
 # --------------------------------------------------------------------------- config
 

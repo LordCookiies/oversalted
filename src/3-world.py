@@ -16,7 +16,7 @@ REGION_ERR_RE = re.compile(r"Incorrect region file header!?\s*(\S+\.7rg)")
 INIT_KICK_RE = re.compile(r"Kicking player \(Server is still initializing\)")
 LEFTOVER_RE = re.compile(r"^error_backup_.*|.*\.bak$")
 BACKUP_RE = re.compile(r"^world-(\d{8}-\d{6})(?:-([a-z-]+))?\.tar\.gz$")
-LP_LINE_RE = re.compile(r"^\s*\d+\. id=(\d+), (.*?), pos=\(.*?\), rot=\(.*?\), (.*)$")
+LP_LINE_RE = re.compile(r"^\s*\d+\. id=(\d+), (.*?), pos=\((.*?)\), rot=\(.*?\), (.*)$")
 PRIVATE_IP_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 
 
@@ -838,7 +838,37 @@ class Stats:
         except OSError:
             log.warning("Could not save stats", exc_info=True)
 
-    def update(self, lp_lines, day=None):
+    MAX_SPEED = 45          # m/s; faster than any vehicle = a teleport or respawn, not counted as travel
+
+    def player_key(self, name):
+        """Stats key of the player with this name (names come from the game log)."""
+        best = None
+        for key, p in self.data["players"].items():
+            if p.get("name") == name and (best is None or p.get("last", 0) > self.data["players"][best].get("last", 0)):
+                best = key
+        return best
+
+    def event(self, kind, name, other=None):
+        """Something from the game log: a death (other = the killer, for PvP) or a chat message."""
+        key = self.player_key(name)
+        if key is None:
+            return
+        p = self.data["players"][key]
+        if kind == "chat":
+            p["chats"] = p.get("chats", 0) + 1
+        elif kind == "death":
+            if self.data.get("bloodmoon_now"):
+                p["bm_deaths"] = p.get("bm_deaths", 0) + 1
+            if other:
+                killed_by = p.setdefault("killed_by", {})
+                killed_by[other] = killed_by.get(other, 0) + 1
+                k = self.player_key(other)
+                if k is not None:
+                    victims = self.data["players"][k].setdefault("victims", {})
+                    victims[name] = victims.get(name, 0) + 1
+        # saved with the next player poll (every minute), not on every chat line
+
+    def update(self, lp_lines, day=None, hour=None, bloodmoon=False):
         now = time.time()
         step = now - self.last_poll if self.last_poll and now - self.last_poll < 600 else 0
         self.last_poll = now
@@ -848,23 +878,45 @@ class Stats:
             if not m:
                 continue
             kv = dict(re.findall(r"(\w+)=([^,]*)", m.group(3)))
+            kv = dict(re.findall(r"(\w+)=([^,]*)", m.group(4)))
             key = kv.get("pltfmid") or kv.get("crossid") or m.group(2)
             seen.add(key)
             p = self.data["players"].setdefault(key, {"name": m.group(2), "time": 0, "zombies": 0, "deaths": 0,
                                                       "level": 0, "first": now, "sessions": 0})
             p["name"] = m.group(2)
             p["last"] = now
+            try:
+                pos = [float(x) for x in m.group(3).split(",")]
+            except ValueError:
+                pos = None
             if key in self.online:
                 p["time"] += step
+                if hour is not None and (hour >= 22 or hour < 4):
+                    p["night"] = p.get("night", 0) + step
+                if bloodmoon:
+                    p["bm_time"] = p.get("bm_time", 0) + step
+                old = p.get("pos")
+                if pos and old and step:
+                    moved = math.dist(pos, old)
+                    if moved / step < self.MAX_SPEED:
+                        p["dist"] = p.get("dist", 0) + moved
+                p["longest"] = max(p.get("longest", 0), now - p.get("session_start", now))
             else:
                 p["sessions"] += 1
+                p["session_start"] = now
                 self.data["joins"] += 1
-            for k in ("zombies", "deaths", "level"):
+            if pos and len(pos) == 3:
+                p["pos"] = pos
+                p["max_y"] = max(p.get("max_y", pos[1]), pos[1])
+                p["min_y"] = min(p.get("min_y", pos[1]), pos[1])
+            for k, field in (("zombies", "zombies"), ("deaths", "deaths"), ("level", "level"),
+                             ("players", "pvp"), ("score", "score")):
                 try:
-                    p[k] = max(p.get(k, 0), int(kv.get(k, 0)))
+                    p[field] = max(p.get(field, 0), int(kv.get(k, 0)))
                 except ValueError:
                     pass
         self.online = seen
+        self.data["bloodmoon_now"] = bool(bloodmoon)
         if len(seen) > self.data["peak"]:
             self.data["peak"], self.data["peak_at"] = len(seen), now
         if day and day > self.data.get("max_day", 0):

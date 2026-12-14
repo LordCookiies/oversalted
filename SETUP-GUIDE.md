@@ -165,6 +165,8 @@ Type **`/help`** in Discord any time: pick a category in its menu to see the com
 |---|---|
 | `/7dtd status` · `/7dtd players` | Online or not, game day and time, next blood moon, players |
 | `/7dtd info` | Address, password, players and stats (only you see it) |
+| `/7dtd stats [player]` | A player's stats: kills, deaths, play time, distance, badges, fun facts |
+| `/7dtd top [what]` | Leaderboards: kills, play time, deaths, distance, PvP and more |
 | `/7dtd server start / stop / restart` 🔒 | Control the game server (stop warns players and saves first) |
 | `/7dtd update` 🔒 | Update the game to the newest version (backs up the world and your `serverconfig.xml` first) |
 | `/7dtd repair` 🔒 | Server stuck while starting? Fixes damaged world files |

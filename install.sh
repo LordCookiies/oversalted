@@ -781,6 +781,7 @@ import asyncio
 import collections
 import getpass
 import logging
+import math
 import os
 import pwd
 import random
@@ -797,7 +798,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.6.1"
+BOT_VERSION = "2.7.0"
 
 # --------------------------------------------------------------------------- config
 
@@ -1116,7 +1117,7 @@ REGION_ERR_RE = re.compile(r"Incorrect region file header!?\s*(\S+\.7rg)")
 INIT_KICK_RE = re.compile(r"Kicking player \(Server is still initializing\)")
 LEFTOVER_RE = re.compile(r"^error_backup_.*|.*\.bak$")
 BACKUP_RE = re.compile(r"^world-(\d{8}-\d{6})(?:-([a-z-]+))?\.tar\.gz$")
-LP_LINE_RE = re.compile(r"^\s*\d+\. id=(\d+), (.*?), pos=\(.*?\), rot=\(.*?\), (.*)$")
+LP_LINE_RE = re.compile(r"^\s*\d+\. id=(\d+), (.*?), pos=\((.*?)\), rot=\(.*?\), (.*)$")
 PRIVATE_IP_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
 
 
@@ -1938,7 +1939,37 @@ class Stats:
         except OSError:
             log.warning("Could not save stats", exc_info=True)
 
-    def update(self, lp_lines, day=None):
+    MAX_SPEED = 45          # m/s; faster than any vehicle = a teleport or respawn, not counted as travel
+
+    def player_key(self, name):
+        """Stats key of the player with this name (names come from the game log)."""
+        best = None
+        for key, p in self.data["players"].items():
+            if p.get("name") == name and (best is None or p.get("last", 0) > self.data["players"][best].get("last", 0)):
+                best = key
+        return best
+
+    def event(self, kind, name, other=None):
+        """Something from the game log: a death (other = the killer, for PvP) or a chat message."""
+        key = self.player_key(name)
+        if key is None:
+            return
+        p = self.data["players"][key]
+        if kind == "chat":
+            p["chats"] = p.get("chats", 0) + 1
+        elif kind == "death":
+            if self.data.get("bloodmoon_now"):
+                p["bm_deaths"] = p.get("bm_deaths", 0) + 1
+            if other:
+                killed_by = p.setdefault("killed_by", {})
+                killed_by[other] = killed_by.get(other, 0) + 1
+                k = self.player_key(other)
+                if k is not None:
+                    victims = self.data["players"][k].setdefault("victims", {})
+                    victims[name] = victims.get(name, 0) + 1
+        # saved with the next player poll (every minute), not on every chat line
+
+    def update(self, lp_lines, day=None, hour=None, bloodmoon=False):
         now = time.time()
         step = now - self.last_poll if self.last_poll and now - self.last_poll < 600 else 0
         self.last_poll = now
@@ -1948,23 +1979,45 @@ class Stats:
             if not m:
                 continue
             kv = dict(re.findall(r"(\w+)=([^,]*)", m.group(3)))
+            kv = dict(re.findall(r"(\w+)=([^,]*)", m.group(4)))
             key = kv.get("pltfmid") or kv.get("crossid") or m.group(2)
             seen.add(key)
             p = self.data["players"].setdefault(key, {"name": m.group(2), "time": 0, "zombies": 0, "deaths": 0,
                                                       "level": 0, "first": now, "sessions": 0})
             p["name"] = m.group(2)
             p["last"] = now
+            try:
+                pos = [float(x) for x in m.group(3).split(",")]
+            except ValueError:
+                pos = None
             if key in self.online:
                 p["time"] += step
+                if hour is not None and (hour >= 22 or hour < 4):
+                    p["night"] = p.get("night", 0) + step
+                if bloodmoon:
+                    p["bm_time"] = p.get("bm_time", 0) + step
+                old = p.get("pos")
+                if pos and old and step:
+                    moved = math.dist(pos, old)
+                    if moved / step < self.MAX_SPEED:
+                        p["dist"] = p.get("dist", 0) + moved
+                p["longest"] = max(p.get("longest", 0), now - p.get("session_start", now))
             else:
                 p["sessions"] += 1
+                p["session_start"] = now
                 self.data["joins"] += 1
-            for k in ("zombies", "deaths", "level"):
+            if pos and len(pos) == 3:
+                p["pos"] = pos
+                p["max_y"] = max(p.get("max_y", pos[1]), pos[1])
+                p["min_y"] = min(p.get("min_y", pos[1]), pos[1])
+            for k, field in (("zombies", "zombies"), ("deaths", "deaths"), ("level", "level"),
+                             ("players", "pvp"), ("score", "score")):
                 try:
-                    p[k] = max(p.get(k, 0), int(kv.get(k, 0)))
+                    p[field] = max(p.get(field, 0), int(kv.get(k, 0)))
                 except ValueError:
                     pass
         self.online = seen
+        self.data["bloodmoon_now"] = bool(bloodmoon)
         if len(seen) > self.data["peak"]:
             self.data["peak"], self.data["peak_at"] = len(seen), now
         if day and day > self.data.get("max_day", 0):
@@ -2896,20 +2949,24 @@ class Bridge(discord.Client):
                 self.console_lines.popleft()
                 self.dropped += 1
             self.console_lines.append(line)
-        if not any(st.chat_channel for st in self.all_settings()):
-            return
+        relay = any(st.chat_channel for st in self.all_settings())
         m = CHAT_RE.search(line)
         if m:
             if m.group("src") == "-non-player-" or m.group("eid") == "-1":
                 return  # server messages, including our own relayed Discord chat
-            if m.group("to").lower() != "global" and not self.cfg.relay_all_chat:
+            self.stats.event("chat", m.group("name"))
+            if not relay or (m.group("to").lower() != "global" and not self.cfg.relay_all_chat):
                 return
             tag = "" if m.group("to").lower() == "global" else "*(%s)* " % m.group("to")
             self.chat_events.append(("chat", "%s**%s**: %s" % (tag, esc(m.group("name")), esc(m.group("msg")))))
             return
         m = GMSG_RE.search(line)
         if m:
-            self.chat_events.append(game_event(m.group("msg")))
+            d = PLAYER_EVENT_RE.match(m.group("msg"))
+            if d and d.group(2) not in ("joined the game", "left the game"):
+                self.stats.event("death", d.group(1), d.group(3) or None)
+            if relay:
+                self.chat_events.append(game_event(m.group("msg")))
 
     async def on_telnet_state(self, up, reason):
         if up:
@@ -3839,7 +3896,16 @@ class Bridge(discord.Client):
             return
         self._lp_cache = await self.telnet.run_command("lp", quiet=True)
         self._game_time = parse_time(await self.telnet.run_command("gettime", quiet=True))
-        if self.stats.update(self._lp_cache, self._game_time[0]):
+        day, hour = self._game_time[0], None
+        try:
+            hour = int(str(self._game_time[1]).split(":")[0])
+        except ValueError:
+            pass
+        bloodmoon = False
+        if day and hour is not None:
+            freq = int(xml_props(find_server_config(self.cfg)).get("BloodMoonFrequency") or 7) or 7
+            bloodmoon = (day % freq == 0 and hour >= 22) or (day > 1 and (day - 1) % freq == 0 and hour < 4)
+        if self.stats.update(self._lp_cache, day, hour, bloodmoon):
             self.players_since_backup = True
         if time.time() - self._version_at > 1800:
             self._version_at = time.time()
@@ -4214,8 +4280,8 @@ def register_help(bot, k):
     HELP_CATEGORIES = [
         ("general", "\U0001F916", "Bot & general", "Help, settings, permissions, shell, bot updates",
          [H] + bc("settings", "status-line", "admin-role", "shell", "shell-user", "update")),
-        ("info", "\U0001F4CA", "Server info", "Is it up, who's on and how to join",
-         g("status", "players", "info")),
+        ("info", "\U0001F4CA", "Server info & stats", "Is it up, who's on, how to join, player stats and leaderboards",
+         g("status", "players", "info", "stats", "top")),
         ("fun", "\U0001F3AE", "Fun", "Chickens, hordes, supply drops and slaps",
          g("slap", "spawn", "horde", "airdrop", "time")),
         ("players", "\U0001F465", "Players & chat", "Kick, ban, announce and console commands",
@@ -4236,7 +4302,7 @@ def register_help(bot, k):
     OWNER_CMDS = set(g("backup restore"))
     # owner-level commands that affect every server: only the bot's owner / home server owner
     GLOBAL_CMDS = OWNER_CMDS | {"%s %s" % (B, x) for x in ("update", "shell", "shell-user", "status-line")}
-    EVERYONE_CMDS = {H, "%s settings" % B} | set(g("status", "players", "info", "slap")) | set(LOL_CMDS[:-1])
+    EVERYONE_CMDS = {H, "%s settings" % B} | set(g("status", "players", "info", "slap", "stats", "top")) | set(LOL_CMDS[:-1])
     GAME_CONSOLE = [
         ("saveworld", "save the world right now"),
         ("lp", "list players with position, level and ping"),
@@ -4467,6 +4533,195 @@ def register_7dtd(bot, k):
         total, names = parse_players(await bot.console_lines_cached("lp"))
         body = "\n".join("• " + esc(n) for n in names)[:EMBED_TEXT_LIMIT] or "Nobody is online right now."
         await inter.followup.send(embed=info_embed("\U0001F465 %d player(s) online" % total, body))
+
+    # ---------------- player stats
+    def known_players():
+        """Everyone the bot has seen, most recently seen first."""
+        ps = list(bot.stats.data.get("players", {}).items())
+        return sorted(ps, key=lambda kp: kp[1].get("last", 0), reverse=True)
+
+    async def known_player_autocomplete(inter, current):
+        cur = current.lower()
+        names = [p["name"] for _, p in known_players() if cur in p.get("name", "").lower()]
+        return [app_commands.Choice(name=n[:100], value=n[:100]) for n in names[:25]]
+
+    def find_player(name, exact=False):
+        ps = known_players()
+        low = name.strip().lower()
+        for k, p in ps:
+            if p.get("name", "").lower() == low:
+                return k, p
+        if exact:
+            return None, None
+        hits = [(k, p) for k, p in ps if low in p.get("name", "").lower()]
+        return hits[0] if len(hits) == 1 else (None, None)
+
+    def kd(p):
+        return p.get("zombies", 0) / max(p.get("deaths", 0), 1)
+
+    STAT_VALUES = {   # key: (label, emoji, value of a player, shown as)
+        "kills": ("Zombie kills", "\U0001F9DF", lambda p: p.get("zombies", 0), lambda v: format(int(v), ",")),
+        "playtime": ("Time played", "⏱", lambda p: p.get("time", 0), ago),
+        "deaths": ("Deaths", "\U0001F480", lambda p: p.get("deaths", 0), lambda v: format(int(v), ",")),
+        "kd": ("Kills per death", "⚖", kd, lambda v: "%.1f" % v),
+        "distance": ("Distance travelled", "\U0001F3C3", lambda p: p.get("dist", 0), lambda v: "%.1f km" % (v / 1000)),
+        "level": ("Level", "⭐", lambda p: p.get("level", 0), lambda v: str(int(v))),
+        "pvp": ("Player kills", "⚔", lambda p: p.get("pvp", 0), lambda v: format(int(v), ",")),
+        "bloodmoon": ("Blood moon time", "\U0001F315", lambda p: p.get("bm_time", 0), ago),
+        "chat": ("Chat messages", "\U0001F4AC", lambda p: p.get("chats", 0), lambda v: format(int(v), ",")),
+    }
+
+    def rank_of(key, what):
+        value = STAT_VALUES[what][2]
+        ps = sorted(bot.stats.data.get("players", {}).items(), key=lambda kp: value(kp[1]), reverse=True)
+        for i, (k, p) in enumerate(ps, 1):
+            if k == key:
+                return i, len(ps)
+        return None, len(ps)
+
+    STAT_TITLES = [(5000, "\U0001F451 Apocalypse Legend"), (1500, "☠ Undead Slayer"), (500, "\U0001F9DF Zombie Hunter"),
+                   (100, "\U0001FA93 Survivor"), (25, "\U0001F52A Scavenger"), (0, "\U0001F423 Fresh Meat")]
+
+    def badges(p):
+        h = p.get("time", 0) / 3600
+        out = []
+        for need, text in ((1000, "\U0001F5E1 1,000 kills"), (100, "\U0001FA78 100 kills")):
+            if p.get("zombies", 0) >= need:
+                out.append(text)
+                break
+        if p.get("dist", 0) >= 42195:
+            out.append("\U0001F3C5 Ran a marathon (42 km)")
+        if p.get("bm_time", 0) >= 3 * 3600 and not p.get("bm_deaths"):
+            out.append("\U0001F315 Blood moon veteran, never died in one")
+        elif p.get("bm_time", 0) >= 1800:
+            out.append("\U0001F315 Survived a blood moon")
+        if h >= 2 and p.get("night", 0) / max(p.get("time", 1), 1) > 0.5:
+            out.append("\U0001F989 Night owl")
+        if h >= 100:
+            out.append("⌛ 100 hours in")
+        elif h >= 24:
+            out.append("⌛ A full day of play")
+        if p.get("deaths", 0) >= 50:
+            out.append("⚰ Professional corpse (50 deaths)")
+        if h >= 5 and p.get("deaths", 0) == 0:
+            out.append("\U0001F6E1 Never died")
+        if p.get("chats", 0) >= 500:
+            out.append("\U0001F4AC Chatterbox")
+        if p.get("max_y", 0) >= 200:
+            out.append("\U0001F3D4 Sky high")
+        if p.get("min_y", 255) <= 5:
+            out.append("⛏ Dug to bedrock")
+        if p.get("longest", 0) >= 6 * 3600:
+            out.append("\U0001FAAB No sleep (6h session)")
+        return out
+
+    def fun_facts(p):
+        h = p.get("time", 0) / 3600
+        z, d = p.get("zombies", 0), p.get("deaths", 0)
+        out = []
+        if z and h >= 0.5:
+            out.append("Kills a zombie every **%s** of play time." % ago(p["time"] / z))
+        if d and h >= 1:
+            out.append("Dies about every **%s**. Stay safe out there." % ago(p["time"] / d))
+        if p.get("dist", 0) >= 1000:
+            out.append("Has travelled **%.1f km**: that's %d football pitches." % (p["dist"] / 1000, p["dist"] // 105))
+        if p.get("killed_by"):
+            who, n = max(p["killed_by"].items(), key=lambda kv: kv[1])
+            out.append("Nemesis: **%s**, who killed them %d time%s." % (esc(who), n, "" if n == 1 else "s"))
+        if p.get("victims"):
+            who, n = max(p["victims"].items(), key=lambda kv: kv[1])
+            out.append("Favourite victim: **%s** (%d kill%s)." % (esc(who), n, "" if n == 1 else "s"))
+        if z >= 100:
+            out.append("That's **%d** zombie heads. A small horde of their own." % z)
+        if p.get("night", 0) > 3600:
+            out.append("Spent **%s** outside at night, when the zombies run." % ago(p["night"]))
+        if d and z:
+            out.append("For every death, **%.1f** zombies paid the price." % (z / d))
+        return out
+
+    @group.command(name="stats", description="Stats of a player: kills, deaths, play time, distance, badges and more")
+    @app_commands.describe(player="Player name (empty = you, if your Discord name matches)")
+    @app_commands.autocomplete(player=known_player_autocomplete)
+    @app_commands.checks.cooldown(2, 10, key=lambda i: i.user.id)
+    async def player_stats(inter: discord.Interaction, player: Optional[str] = None):
+        if not bot.stats.data.get("players"):
+            await inter.response.send_message(embed=info_embed("\U0001F4CA No stats yet", (
+                "The bot collects stats while people play. Check back after someone has been online.")), ephemeral=True)
+            return
+        names = [player] if player else [getattr(inter.user, "display_name", ""), getattr(inter.user, "global_name", ""),
+                                         inter.user.name]
+        key = p = None
+        for n in names:
+            if n:
+                key, p = find_player(n, exact=not player)
+                if key:
+                    break
+        if not key:
+            recent = ", ".join("`%s`" % esc(q["name"]) for _, q in known_players()[:8])
+            await inter.response.send_message(embed=err_embed((
+                "I don't know a player called **%s**. Pick one from the list while typing.\nRecent players: %s" % (
+                    esc(player), recent)) if player else (
+                "Type a player name: `/%s stats player:` (names are suggested while you type).\nRecent players: %s" % (
+                    N, recent)), "Who?"), ephemeral=True)
+            return
+        title = next(t for need, t in STAT_TITLES if p.get("zombies", 0) >= need)
+        online = key in bot.stats.online
+        e = discord.Embed(title="\U0001F4CA %s" % esc(p["name"]), color=GREEN if online else BLURPLE,
+                          description="**%s**\n%s" % (title, "\U0001F7E2 Online now" if online else
+                                                      "Last seen %s ago" % ago(time.time() - p.get("last", time.time()))))
+        r, total = rank_of(key, "kills")
+        e.add_field(name="\U0001F9DF Zombie kills", value="**%s**\n#%d of %d" % (format(p.get("zombies", 0), ","), r, total))
+        e.add_field(name="\U0001F480 Deaths", value="**%s**\n%.1f kills per death" % (format(p.get("deaths", 0), ","), kd(p)))
+        r, _ = rank_of(key, "playtime")
+        e.add_field(name="⏱ Time played", value="**%s**\n#%d · %d session%s" % (
+            ago(p.get("time", 0)), r, p.get("sessions", 0), "" if p.get("sessions", 0) == 1 else "s"))
+        e.add_field(name="⭐ Level", value="**%d**%s" % (p.get("level", 0), "\nscore %s" % format(p["score"], ",")
+                                                            if p.get("score") else ""))
+        e.add_field(name="\U0001F3C3 Travelled", value="**%.1f km**" % (p.get("dist", 0) / 1000))
+        if p.get("longest"):
+            e.add_field(name="\U0001FAAB Longest session", value="**%s**" % ago(p["longest"]))
+        if p.get("pvp") or p.get("killed_by"):
+            pk = "**%d** player kill%s" % (p.get("pvp", 0), "" if p.get("pvp", 0) == 1 else "s")
+            if p.get("killed_by"):
+                pk += "\nkilled by players %d×" % sum(p["killed_by"].values())
+            e.add_field(name="⚔ PvP", value=pk)
+        if p.get("bm_time"):
+            e.add_field(name="\U0001F315 Blood moons", value="**%s** in the horde\n%d death%s there" % (
+                ago(p["bm_time"]), p.get("bm_deaths", 0), "" if p.get("bm_deaths", 0) == 1 else "s"))
+        if "max_y" in p:
+            e.add_field(name="\U0001F3D4 Height records", value="highest **%d** · deepest **%d**" % (
+                p["max_y"], p["min_y"]))
+        if p.get("chats"):
+            e.add_field(name="\U0001F4AC Chat", value="**%s** messages" % format(p["chats"], ","))
+        b = badges(p)
+        if b:
+            e.add_field(name="\U0001F3C5 Badges", value="\n".join(b)[:1024], inline=False)
+        facts = fun_facts(p)
+        if facts:
+            e.add_field(name="\U0001F3B2 Fun fact", value=random.choice(facts), inline=False)
+        e.set_footer(text="First seen %s ago · /%s top for leaderboards" % (ago(time.time() - p.get("first", time.time())), N))
+        await inter.response.send_message(embed=e)
+
+    @group.command(name="top", description="Leaderboards: most kills, play time, deaths, distance and more")
+    @app_commands.describe(what="What to rank by (default: zombie kills)")
+    @app_commands.choices(what=[app_commands.Choice(name=v[0], value=k) for k, v in STAT_VALUES.items()])
+    @app_commands.checks.cooldown(2, 10, key=lambda i: i.user.id)
+    async def top(inter: discord.Interaction, what: Optional[app_commands.Choice[str]] = None):
+        key = what.value if what else "kills"
+        label, emoji, value, show = STAT_VALUES[key]
+        ps = [p for p in bot.stats.data.get("players", {}).values() if value(p)]
+        ps.sort(key=value, reverse=True)
+        if not ps:
+            await inter.response.send_message(embed=info_embed("%s %s" % (emoji, label), "Nobody on this list yet."))
+            return
+        medals = ["\U0001F947", "\U0001F948", "\U0001F949"]
+        online_names = {q.get("name") for k, q in bot.stats.data["players"].items() if k in bot.stats.online}
+        rows = ["%s **%s** · %s%s" % (medals[i] if i < 3 else "`%2d.`" % (i + 1), esc(p["name"]), show(value(p)),
+                                      " \U0001F7E2" if p["name"] in online_names else "")
+                for i, p in enumerate(ps[:10])]
+        e = discord.Embed(title="%s Top %s" % (emoji, label.lower()), color=BLURPLE, description="\n".join(rows))
+        e.set_footer(text="%d players · /%s stats <player> for details" % (len(bot.stats.data["players"]), N))
+        await inter.response.send_message(embed=e)
 
     # ---------------- admin
     @group.command(name="cmd", description="Run a server console command and show its output (admin)")

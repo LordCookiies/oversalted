@@ -134,8 +134,8 @@ def register_help(bot, k):
     HELP_CATEGORIES = [
         ("general", "\U0001F916", "Bot & general", "Help, settings, permissions, shell, bot updates",
          [H] + bc("settings", "status-line", "admin-role", "shell", "shell-user", "update")),
-        ("info", "\U0001F4CA", "Server info", "Is it up, who's on and how to join",
-         g("status", "players", "info")),
+        ("info", "\U0001F4CA", "Server info & stats", "Is it up, who's on, how to join, player stats and leaderboards",
+         g("status", "players", "info", "stats", "top")),
         ("fun", "\U0001F3AE", "Fun", "Chickens, hordes, supply drops and slaps",
          g("slap", "spawn", "horde", "airdrop", "time")),
         ("players", "\U0001F465", "Players & chat", "Kick, ban, announce and console commands",
@@ -156,7 +156,7 @@ def register_help(bot, k):
     OWNER_CMDS = set(g("backup restore"))
     # owner-level commands that affect every server: only the bot's owner / home server owner
     GLOBAL_CMDS = OWNER_CMDS | {"%s %s" % (B, x) for x in ("update", "shell", "shell-user", "status-line")}
-    EVERYONE_CMDS = {H, "%s settings" % B} | set(g("status", "players", "info", "slap")) | set(LOL_CMDS[:-1])
+    EVERYONE_CMDS = {H, "%s settings" % B} | set(g("status", "players", "info", "slap", "stats", "top")) | set(LOL_CMDS[:-1])
     GAME_CONSOLE = [
         ("saveworld", "save the world right now"),
         ("lp", "list players with position, level and ping"),
