@@ -80,6 +80,11 @@ def register_commands(bot):
                             "\U0001F7E3 commands · \U0001F7E1 warnings · \U0001F534 errors"),
         "chat_channel": ("\U0001F4AC Game chat", "In-game chat, joins, leaves and deaths show up here.\n"
                          "Type here to talk to the players in game."),
+        "mc_console_channel": ("⛏ Minecraft console", "The live Minecraft server log appears here.\n"
+                               "Admins can type any Minecraft command in this channel (e.g. `list`, `time set day`, "
+                               "`whitelist add Steve`); the answer is shown below it."),
+        "mc_chat_channel": ("⛏ Minecraft chat", "Minecraft chat, joins, leaves, deaths and advancements show up here.\n"
+                            "Type here to talk to the players in game."),
     }
 
     async def set_channel(inter, key, attr, channel, label):
@@ -87,7 +92,9 @@ def register_commands(bot):
         st = here = bot.gs(inter.guild)      # every Discord server has its own channels
         if channel:
             for other_attr, other_label, other in (("console_channel", "console", here), ("chat_channel", "chat", here),
-                                                   ("shell_channel", "shell", here)):
+                                                   ("shell_channel", "shell", here),
+                                                   ("mc_console_channel", "Minecraft console", here),
+                                                   ("mc_chat_channel", "Minecraft chat", here)):
                 if other_attr != attr and getattr(other, other_attr) == channel.id:
                     await inter.response.send_message(embed=err_embed(
                         "%s is already the **%s** channel. Use a different channel." % (channel.mention, other_label)),
@@ -116,6 +123,7 @@ def register_commands(bot):
     register_7dtd(bot, k)
     register_bot(bot, k)
     register_lol(bot, k)
+    register_mc(bot, k)
     register_help(bot, k)     # last: it lists the commands registered above
 
 
@@ -147,16 +155,28 @@ def register_help(bot, k):
         ("setup", "\u2699", "Game server setup", "Console, chat, backups and info channels",
          g("setup console", "setup chat", "setup backups", "setup info")),
     ]
+    MC = bot.cfg.mc_command
+
+    def mcc(*names):
+        return ["%s %s" % (MC, x) for x in names]
+    MC_CMDS = mcc("status", "players", "info", "stats", "top", "server", "cmd", "announce", "kick", "ban", "unban",
+                  "whitelist add", "whitelist remove", "whitelist list", "whitelist on", "whitelist off", "op", "time",
+                  "weather", "update", "diagnose", "backup now", "backup list", "backup keep", "backup restore",
+                  "setup console", "setup chat", "setup info", "setup backups")
+    if bot.mc is not None:
+        HELP_CATEGORIES.append(("mc", "⛏", "Minecraft", "Status, players, whitelist, console, backups and stats",
+                                MC_CMDS))
     LC = bot.cfg.lol_command
     LOL_CMDS = ["%s %s" % (LC, x) for x in ("champion", "item", "random", "teams", "patch", "profile", "live",
                                              "rotation", "link", "leaderboard", "unlink-user")]
     if bot.cfg.lol_enabled:
         HELP_CATEGORIES.append(("lol", "\u2694", "League of Legends",
                                 "Champions, items, custom teams, ranks, live games, leaderboard", LOL_CMDS))
-    OWNER_CMDS = set(g("backup restore"))
+    OWNER_CMDS = set(g("backup restore")) | set(mcc("backup restore"))
     # owner-level commands that affect every server: only the bot's owner / home server owner
     GLOBAL_CMDS = OWNER_CMDS | {"%s %s" % (B, x) for x in ("update", "shell", "shell-user", "status-line")}
     EVERYONE_CMDS = {H, "%s settings" % B} | set(g("status", "players", "info", "slap", "stats", "top")) | set(LOL_CMDS[:-1])
+    EVERYONE_CMDS |= set(mcc("status", "players", "info", "stats", "top"))
     GAME_CONSOLE = [
         ("saveworld", "save the world right now"),
         ("lp", "list players with position, level and ping"),
@@ -176,7 +196,7 @@ def register_help(bot, k):
     def help_level(path):
         if path in EVERYONE_CMDS:
             return "all"
-        if path.startswith(("%s setup " % N, "%s " % B)) or path in OWNER_CMDS:
+        if path.startswith(("%s setup " % N, "%s " % B, "%s setup " % MC)) or path in OWNER_CMDS or path == "%s op" % MC:
             return "owner"
         return "all" if path in EVERYONE_CMDS else "admin"
 
@@ -232,6 +252,10 @@ def register_help(bot, k):
             if key == "info":
                 e.add_field(name="\u2501\u2501 \U0001F9DF 7 Days to Die server \u2501\u2501", inline=False,
                             value="Everything for the game server, under `/%s`" % N)
+            if key == "mc":
+                game_extras()
+                e.add_field(name="\u2501\u2501 ⛏ Minecraft server \u2501\u2501", inline=False,
+                            value="Everything for the Minecraft server, under `/%s`" % MC)
             if key == "lol":
                 game_extras()
                 e.add_field(name="\u2501\u2501 \u2694 League of Legends \u2501\u2501", inline=False,
@@ -271,6 +295,11 @@ def register_help(bot, k):
                     (here.shell_channel, "shell", "a shell on the server (owner only)"),
                     (here.info_channel, "info", "live display: address, password, players, stats"),
                     (here.backup_channel, "backups", "world backup reports and files")]
+            if bot.mc is not None:
+                rows += [(here.mc_console_channel, "Minecraft console", "live Minecraft log; admins type commands here"),
+                         (here.mc_chat_channel, "Minecraft chat", "talk with Minecraft players"),
+                         (here.mc_info_channel, "Minecraft info", "live display: address, players, stats"),
+                         (here.mc_backup_channel, "Minecraft backups", "Minecraft backup reports")]
             if not bot.can_shell(user):
                 rows = [r for r in rows if r[1] != "shell"]
             e.add_field(name="Channels", inline=False, value="\n".join(

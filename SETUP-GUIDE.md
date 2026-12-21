@@ -1,4 +1,7 @@
-# Setup guide: 7 Days to Die ⇄ Discord bot (v2.5)
+# Setup guide: 7 Days to Die ⇄ Discord bot (v2.8)
+
+**What's new in 2.8**
+- ⛏ **Minecraft** under `/mc`: the same bot now runs your Minecraft server's console, chat, whitelist, backups and stats. The Minecraft server gets its own container. See **Part M**.
 
 **What's new in 2.5**
 - ⚔ **League of Legends commands** under `/lol`: champions, items, random teams for custom games, and (with a free Riot key) profiles, live games and a leaderboard. See **Part J**.
@@ -188,6 +191,7 @@ Type **`/help`** in Discord any time: pick a category in its menu to see the com
 | `/lol teams` | Random teams for a custom game from your voice channel (anyone) |
 | `/lol link` · `profile` · `live` · `rotation` · `leaderboard` | Riot account commands (anyone; needs `RIOT_API_KEY`, Part J) |
 | `/lol unlink-user` 🔒 | Remove someone's linked Riot ID |
+| `/mc …` | Minecraft: see Part M |
 
 In the **console channel**, admins can type any server command (`saveworld`, `say hi`…). In the **chat channel** you talk with players in game. In the private **shell channel** you get a shell on the container.
 
@@ -316,3 +320,69 @@ In that server the bot only has `/lol` and `/help`. The game server, backups, co
 **Using the bot fully in that server too:** if you (the bot's owner) are a member of that server, all commands work there automatically, separate from your own server. Set up its own channels there with `/7dtd setup console`, `chat`, `info`, `backups` and its own admin role with `/bot admin-role` (the owner or an Administrator of that server can do this too). The shell, restoring backups, `/bot update`, the status line and the server address stay yours. Servers you're not in only get `/lol` and `/help`.
 
 > Tip: in the developer portal (your bot → **Bot**), turn **Public Bot** off, so only you can add the bot to servers.
+
+---
+
+## Part M: Minecraft server
+
+The Minecraft server runs in its **own container**, next to the 7 Days to Die one. The bot in container 114 talks to it over your home network, so everything works from the same Discord bot under **`/mc`**.
+
+### M1. Make the container (10 minutes)
+Run the **Minecraft setup script** in the **pve → Shell** (it's kept separately, not in this bot's repository). It asks a few questions (memory, IP address, Paper or vanilla, whitelist), creates the container, installs Java and Minecraft, and connects the bot by itself:
+- it gives the bot a key that can **only** run the server's `mcctl` tool (start, stop, backups, the log), not a shell;
+- it writes the Minecraft settings (`MC_…`) into the bot's `config.env` and restarts the bot.
+
+Then forward **TCP port 25565** in your router to the Minecraft container's IP address, just like port 26900 for 7 Days to Die.
+
+### M2. In Discord (3 minutes)
+Make four channels, then:
+```
+/mc setup console channel:#mc-console      (private: admins only)
+/mc setup chat channel:#mc-chat
+/mc setup info channel:#mc-info address:play.oversalted.nl
+/mc setup backups channel:#mc-backups      (private)
+```
+Players connect to `play.oversalted.nl` (the same address as 7 Days to Die works: Minecraft uses its own port). With the whitelist on, add people first: `/mc whitelist add player:Name`.
+
+### M3. Commands
+| Command | What it does |
+|---|---|
+| `/mc status` · `/mc players` · `/mc info` | Online or not, version, players, how to join |
+| `/mc stats [player]` · `/mc top [what]` | Time played, deaths, advancements, chat; leaderboards |
+| `/mc server start / stop / restart` 🔒 | Stop and restart warn the players first (10 seconds, `delay:` to change) |
+| `/mc cmd <command>` 🔒 | Any Minecraft command (`give Steve diamond 5`, `tp Alex Steve`…), with the answer |
+| `/mc announce` · `kick` · `ban` · `unban` 🔒 | Player names are suggested as you type |
+| `/mc whitelist add / remove / list / on / off` 🔒 | Who may join |
+| `/mc time` · `/mc weather` 🔒 | Day, night, clear skies, thunder |
+| `/mc op` 👑 | Make someone a Minecraft operator (`remove:True` takes it away) |
+| `/mc update` 🔒 | Newest Minecraft version (backs up the world first) |
+| `/mc diagnose` 🔒 | Health check, with Claude's explanation |
+| `/mc backup now / list / keep` 🔒 | World backups (every 6 hours when someone played, and daily on the server itself) |
+| `/mc backup restore` 👑 | Put a backup back. A safety backup of the world as it is comes first |
+
+In **#mc-console** admins can type Minecraft commands directly (no `/` needed). In **#mc-chat** you talk with the players; joins, deaths and advancements show up there.
+
+### M4. Settings
+In `/opt/7dtd-discord/config.env` (container 114), then `pct exec 114 -- systemctl restart 7dtd-discord`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `MC_HOST` | *(set by the script)* | The Minecraft container's IP address. Empty = no `/mc` |
+| `MC_RCON_PASSWORD` · `MC_RCON_PORT` | *(set by the script)* | From the server's `server.properties` |
+| `MC_ADDRESS` | *(empty)* | What players type to join (also `/mc setup info address:`) |
+| `MC_BACKUP_HOURS` | `6` | Hours between backups (`0` = off) |
+| `MC_BACKUP_ONLY_WHEN_PLAYED` | `true` | Skip a backup when nobody played since the last one |
+| `MC_STARTUP_WARN_MINUTES` | `10` | Warn when the server is still starting after this long |
+| `MC_COMMAND` | `mc` | The command name (`/mc`) |
+
+On the Minecraft container (`pct enter <id>`): `mcctl status | start | stop | restart | backup | backups | update | diag`. Memory, Paper/vanilla and a fixed version are in `/etc/minecraft/mcctl.conf`; game settings in `/opt/minecraft/server/server.properties` (restart after a change).
+
+### M5. Troubleshooting
+| Problem | Fix |
+|---|---|
+| `/mc` doesn't show up | The bot needs v2.8 (`/bot update`) and `MC_HOST` in its settings. Then Ctrl+R in Discord. |
+| `/bot settings` says SSH: … | Run the Minecraft setup script again: it re-connects the bot (the world isn't touched). |
+| "The RCON password was rejected" | Someone changed `rcon.password` in server.properties: run the setup script again. |
+| Friends can't connect | Forward TCP 25565 to the container; check `/mc whitelist list`. |
+| Lag | Give it more memory: Proxmox → container → Resources, and `MEMORY_MB` in `/etc/minecraft/mcctl.conf` (about 1 GB less than the container), then `mcctl restart`. |
+

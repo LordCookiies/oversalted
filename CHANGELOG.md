@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.8.0
+- **Minecraft** under `/mc`: the same bot now also manages a Minecraft Java server (Paper or vanilla) that runs in its **own** container. The bot reaches it over the network: RCON for commands, the server list ping for status, and an SSH key that may only run the server's `mcctl` tool (no shell).
+  - Channels per Discord server: `/mc setup console` (live log; admins type Minecraft commands), `chat` (chat, joins, leaves, deaths, advancements, both ways), `info` (live display: address, version, players, whitelist, top players) and `backups`.
+  - `/mc status`, `players`, `info`, `stats`, `top` for everyone; `/mc server start|stop|restart` (warns players first), `cmd`, `announce`, `kick`, `ban`, `unban`, `whitelist add|remove|list|on|off`, `time`, `weather`, `update`, `diagnose` (with Claude) for admins; `/mc op` for Administrators.
+  - Backups every 6 hours (when someone played), `/mc backup now|list|keep`, and `/mc backup restore` for the server owner (always makes a safety backup first).
+  - Says when the Minecraft server is starting, ready, stopped or crashed, and warns when it takes long to start.
+  - Minecraft facts in the bot's status line, Minecraft in `/help` and `/bot settings`.
+- The installer adds the SSH client the bot needs for this.
+- Setting it up: see SETUP-GUIDE.md, Part M. The Minecraft server itself is installed by a separate script, not by this bot.
+
 ## 2.7.0
 - **`/7dtd stats`**: a player's stats card. Zombie kills (and rank), deaths and kills per death, time played, level and score, distance travelled, longest session, PvP kills, nemesis and favourite victim, blood moon time and deaths, height records, chat messages, a survivor title, badges and a random fun fact. Without a name it shows you, if your Discord name matches your game name.
 - **`/7dtd top`**: leaderboards for zombie kills, time played, deaths, kills per death, distance, level, player kills, blood moon time and chat messages.

@@ -13,6 +13,8 @@
 * Watches the game log: says when the server is ready, warns when it gets stuck while starting.
 * World backups (also posted in Discord when they fit) and an all-in-one repair for damaged world files.
 * Live info display (address, password, players, stats) and optional Claude diagnosis.
+* Minecraft (/mc): a Minecraft Java server in another container, reached over RCON, the server list ping and a
+  locked-down SSH key: console, chat, joins and deaths, start/stop, whitelist, backups, updates, stats.
 * Everything the bot posts is a (colour-coded) embed.
 * Can share its bot token with another bot program: commands are added without
   touching that bot's own commands, and are re-added if the other bot removes them.
@@ -41,7 +43,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.7.0"
+BOT_VERSION = "2.8.0"
 
 # --------------------------------------------------------------------------- config
 
@@ -161,6 +163,26 @@ class Config:
         self.riot_key = get("RIOT_API_KEY")
         self.lol_region = get("LOL_REGION", "euw1").lower()
         self.lol_language = get("LOL_LANGUAGE", "en_US")
+        # Minecraft (/mc): a Minecraft Java server on another container/machine. Empty MC_HOST = no /mc commands
+        self.mc_host = get("MC_HOST")
+        self.mc_enabled = bool(self.mc_host) and get_bool("MC_ENABLED", True)
+        self.mc_command = get("MC_COMMAND", "mc").lower()
+        self.mc_port = get_int("MC_PORT", 25565)
+        self.mc_rcon_port = get_int("MC_RCON_PORT", 25575)
+        self.mc_rcon_password = get("MC_RCON_PASSWORD")
+        self.mc_ssh = get("MC_SSH") or ("root@" + self.mc_host if self.mc_host else "")
+        self.mc_ssh_key = get("MC_SSH_KEY") or os.path.join(os.path.dirname(os.path.abspath(path)), "minecraft_key")
+        self.mc_address = get("MC_ADDRESS")
+        self.mc_name = get("MC_NAME")
+        self.mc_chat_color = get("MC_CHAT_COLOR", "#5865F2")
+        self.mc_backup_hours = get_float("MC_BACKUP_HOURS", 6)
+        self.mc_backup_only_when_played = get_bool("MC_BACKUP_ONLY_WHEN_PLAYED", True)
+        self.mc_startup_warn_minutes = get_float("MC_STARTUP_WARN_MINUTES", 10)
+        self.mc_console_channel = get_int("MC_CONSOLE_CHANNEL_ID")
+        self.mc_chat_channel = get_int("MC_CHAT_CHANNEL_ID")
+        self.mc_info_channel = get_int("MC_INFO_CHANNEL_ID")
+        self.mc_info_message = get_int("MC_INFO_MESSAGE_ID")
+        self.mc_backup_channel = get_int("MC_BACKUP_CHANNEL_ID")
 
     def save(self, key, value):
         """Write KEY=value into the config file (replacing an existing line)."""

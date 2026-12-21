@@ -428,7 +428,10 @@ class GuildSettings:
     config.env). Same attribute names and save() as Config, so code can use either."""
     KEYS = {"CONSOLE_CHANNEL_ID": "console_channel", "CHAT_CHANNEL_ID": "chat_channel",
             "INFO_CHANNEL_ID": "info_channel", "INFO_MESSAGE_ID": "info_message", "SHELL_CHANNEL_ID": "shell_channel",
-            "BACKUP_CHANNEL_ID": "backup_channel", "ADMIN_ROLE_ID": "admin_role"}
+            "BACKUP_CHANNEL_ID": "backup_channel", "ADMIN_ROLE_ID": "admin_role",
+            "MC_CONSOLE_CHANNEL_ID": "mc_console_channel", "MC_CHAT_CHANNEL_ID": "mc_chat_channel",
+            "MC_INFO_CHANNEL_ID": "mc_info_channel", "MC_INFO_MESSAGE_ID": "mc_info_message",
+            "MC_BACKUP_CHANNEL_ID": "mc_backup_channel"}
     FILE = "guilds.json"
 
     def __init__(self, gid, data, write):
@@ -499,6 +502,7 @@ class Bridge(discord.Client):
         self._status_text, self._status_at, self._status_state = "", 0.0, None
         self._status_shown, self._status_recent = None, collections.deque(maxlen=6)
         self.world_init()
+        self.mc = Minecraft(self) if cfg.mc_enabled else None
 
     # ---- lifecycle
     async def setup_hook(self):
@@ -512,6 +516,8 @@ class Bridge(discord.Client):
         self.loop.create_task(self.log_loop())
         self.loop.create_task(self.health_loop())
         self.loop.create_task(self.info_loop())
+        if self.mc is not None:
+            self.mc.start(self.loop)
 
     async def on_ready(self):
         log.info("Logged in to Discord as %s (id %s), bot version %s", self.user, self.user.id, BOT_VERSION)
@@ -623,7 +629,8 @@ class Bridge(discord.Client):
             return
         home = None
         c = self.cfg
-        for cid in (c.console_channel, c.chat_channel, c.shell_channel, c.info_channel, c.backup_channel):
+        for cid in (c.console_channel, c.chat_channel, c.shell_channel, c.info_channel, c.backup_channel,
+                    c.mc_console_channel, c.mc_chat_channel, c.mc_info_channel, c.mc_backup_channel):
             channel = self.get_channel(cid) if cid else None
             if channel is not None and getattr(channel, "guild", None):
                 home = channel.guild
@@ -951,6 +958,8 @@ class Bridge(discord.Client):
             out.append("\u26B0 %s deaths on this server. Respect the dead." % format(deaths, ","))
         for f in server_facts(props, self.stats):
             out.append(re.sub(r"\*\*|\\", "", f))
+        if self.mc is not None:
+            out.extend(self.mc.status_facts())
         return [t[:128] for t in out if t]
 
     def pick_status_fact(self):
@@ -1834,6 +1843,10 @@ class Bridge(discord.Client):
             await self.handle_console_input(message)
         elif cid == st.chat_channel:
             await self.handle_chat_input(message)
+        elif self.mc is not None and cid == st.mc_console_channel:
+            await self.mc.handle_console_input(message)
+        elif self.mc is not None and cid == st.mc_chat_channel:
+            await self.mc.handle_chat_input(message)
 
     async def handle_console_input(self, message):
         if not self.is_admin(message.author):

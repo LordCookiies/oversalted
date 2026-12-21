@@ -1032,7 +1032,7 @@ def diagnosis_report(cfg, watch, telnet_up):
     return redact("\n".join(lines), (cfg.telnet_password, props.get("ServerPassword", "")))
 
 
-async def ask_claude(cfg, report, question=""):
+async def ask_claude(cfg, report, question="", system=None):
     """-> (title, text). Never raises."""
     try:
         import anthropic
@@ -1042,7 +1042,7 @@ async def ask_claude(cfg, report, question=""):
     prompt = "Status report:\n```\n%s\n```" % report
     if question:
         prompt += "\n\nThe owner asks: %s" % question
-    kw = dict(model=cfg.claude_model, max_tokens=16000, system=DIAGNOSE_SYSTEM, thinking={"type": "adaptive"},
+    kw = dict(model=cfg.claude_model, max_tokens=16000, system=system or DIAGNOSE_SYSTEM, thinking={"type": "adaptive"},
               output_config={"effort": "high"}, messages=[{"role": "user", "content": prompt}])
     try:
         if cfg.claude_model in FALLBACK_MODELS:

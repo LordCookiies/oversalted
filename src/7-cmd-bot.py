@@ -140,6 +140,15 @@ def register_bot(bot, k):
         e.add_field(name="Game server", inline=False, value=(
             "\U0001F7E2 connected" if bot.telnet.connected else "\U0001F534 not connected") + " · `%s:%s`" % (
             c.telnet_host, c.telnet_port))
+        if bot.mc is not None:
+            mc = bot.mc
+            e.add_field(name="Minecraft server", inline=False, value="%s · `%s` · RCON %s · live log %s%s\n"
+                        "Console %s · chat %s · info %s · backups %s" % (
+                            MC_STATE_LOOK.get(mc.state, MC_STATE_LOOK["unknown"])[0], c.mc_host,
+                            "✅" if mc.rcon.connected else "❌", "✅" if mc.log_ok else "❌",
+                            " · SSH: %s" % esc(mc.ssh_error[:120]) if mc.ssh_error else "",
+                            ch(here.mc_console_channel), ch(here.mc_chat_channel), ch(here.mc_info_channel),
+                            ch(here.mc_backup_channel)))
         await inter.response.send_message(embed=e, ephemeral=True)
 
     @botg.command(name="status-line", description="The bot's status line: a new server fact or stat every so often")

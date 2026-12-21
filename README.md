@@ -10,6 +10,7 @@ Manage your 7 Days to Die dedicated server from Discord:
 - **World backups**: every 6 hours, before updates and repairs; posted in a Discord channel when they fit.
 - **Info display**: address, password, players, blood moon, stats and facts in one live message.
 - **Claude** (optional): `/7dtd diagnose` explains what's wrong.
+- **Minecraft** (`/mc`): a Minecraft Java server in its own container: console, two-way chat, joins and deaths, start/stop, whitelist, backups, updates and stats (SETUP-GUIDE.md, Part M).
 - **League of Legends** (`/lol`): champion and item info, random teams for custom games with a Reroll button, and with a Riot API key: profiles, live games, free rotation and a server leaderboard.
 - **Built for big servers**: cooldowns, caching, a chat spam limit and friendly error messages.
 - **Help menu**: `/help` shows every command by category, with a menu to browse them.
@@ -52,5 +53,12 @@ Make the console channel private (admins only). Only members with the admin role
 - `src/`: the bot source in parts; `build.sh` joins them into `bot.py` and builds `install.sh` from `install.template.sh`.
 - `version.txt`, `CHANGELOG.md`: what the bot checks for self-updates. To release: raise `BOT_VERSION` in `src/1-head.py`, add a changelog entry, run `build.sh`, push.
 - `update-url.txt`: the raw address of this repository (used by `build.sh`).
+
+### Minecraft connection
+The bot doesn't install Minecraft. It talks to a Minecraft server on another container or machine through:
+- **RCON** (`MC_HOST`, `MC_RCON_PORT`, `MC_RCON_PASSWORD`): commands, the player list, chat from Discord;
+- the **server list ping** (`MC_PORT`): online, version, players;
+- **SSH** (`MC_SSH`, default `root@MC_HOST`, key `MC_SSH_KEY`, default `/opt/7dtd-discord/minecraft_key`; host key in `minecraft_known_hosts`): the server side must limit this key to a forced command that answers
+  `status` (KEY=VALUE lines: `state`, `since`, `restarts`, `version`), `start`, `stop`, `restart`, `log <lines>` (follows `logs/latest.log`), `backup <tag>` (prints `name=` and `size=`), `backups` (`name<TAB>bytes<TAB>epoch<TAB>kept`), `keep <name>`, `restore <name>` (prints `safety=`), `update` (prints `version=`, `changed=yes|no`), `properties` (server.properties without the RCON password) and `diag`.
 
 Settings live in `/opt/7dtd-discord/config.env`. Logs: `journalctl -u 7dtd-discord -f`.

@@ -690,6 +690,12 @@ echo "${B}  7 Days to Die  ⇄  Discord bridge installer${N}"
 echo
 
 install_deps
+if ! command -v ssh >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+  # the bot reaches a Minecraft server in another container over SSH (/mc)
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client >/dev/null 2>&1 \
+    || { apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client >/dev/null 2>&1; } \
+    || warn "Couldn't install the SSH client: /mc (Minecraft) needs it."
+fi
 PYV=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || die "Python $PYV is too old (need 3.8+)."
 ok "Python $PYV"
@@ -922,6 +928,7 @@ cat <<EOF
   • Game server:     /7dtd status | players | server | update | kick | ban | unban | announce
                      /7dtd slap | spawn | horde | airdrop | time | cmd | repair | diagnose | backup | info
   • The bot itself:  /bot settings | update | status-line | admin-role | shell | shell-user
+  • Minecraft:       /mc … once a Minecraft server is connected (see SETUP-GUIDE.md, Part M)
   • The bot keeps itself up to date (AUTO_UPDATE_BOT in config.env).
   • In this container's shell:  7dtd repair | scan | backup | diagnose
 
