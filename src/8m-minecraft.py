@@ -1037,29 +1037,30 @@ class Minecraft:
 
     # ---- status line facts
     def status_facts(self):
+        """[(kind, text)], without the game's name: the status line puts that in front"""
         out = []
-        if self.state == "ready":
-            if self.online:
-                out.append("⛏ %d playing Minecraft right now" % len(self.online))
-            addr = self.join_address()
-            if addr:
-                out.append("⛏ Minecraft: %s" % addr)
+
         def number(v):
             return format(int(v), ",")
+        if self.state == "ready":
+            if self.online:
+                out.append(("online", "%d online now" % len(self.online)))
+            if self.join_address():
+                out.append(("join", "join at %s" % self.join_address()))
+        everyone = self.stats.everyone()
+        for key, least, text in (("mined", 1000, "%s blocks mined"), ("mobs", 100, "%s mobs killed"),
+                                 ("deaths", 1, "%s deaths"), ("diamonds", 5, "%s diamond ore found")):
+            n = sum(p.get(key) or 0 for p in everyone)
+            if n >= least:
+                out.append((key, text % number(n)))
         for key, least, text, show in (
-                ("time", 3600, "⛏ Most Minecraft time: %s (%s)", ago),
-                ("mobs", 50, "⚔ Top monster hunter: %s (%s mobs)", number),
-                ("mined", 500, "⛏ Hardest worker: %s (%s blocks mined)", number),
-                ("diamonds", 5, "\U0001F48E Most diamond ore: %s (%s)", number),
-                ("dist", 10000, "\U0001F9ED Greatest explorer: %s (%s)", lambda v: "%.0f km" % (v / 1000)),
-                ("deaths", 5, "\U0001F480 Most Minecraft deaths: %s (%s)", number),
-                ("fish", 10, "\U0001F3A3 Best fisher: %s (%s fish)", number)):
+                ("time", 3600, "most time: %s (%s)", ago), ("mobs", 50, "most mobs killed: %s (%s)", number),
+                ("mined", 500, "most blocks mined: %s (%s)", number), ("diamonds", 5, "most diamonds: %s (%s)", number),
+                ("dist", 10000, "travelled most: %s (%s)", lambda v: "%.0f km" % (v / 1000)),
+                ("deaths", 3, "most deaths: %s (%s)", number), ("fish", 10, "most fish: %s (%s)", number)):
             top = self.stats.top(key, 1)
             if top and top[0][key] >= least:
-                out.append(text % (top[0]["name"], show(top[0][key])))
-        total = sum(p.get("mined", 0) for p in self.stats.everyone())
-        if total >= 10000:
-            out.append("⛏ %s blocks mined in Minecraft so far" % number(total))
+                out.append(("top " + key, text % (top[0]["name"], show(top[0][key]))))
         return out
 
 

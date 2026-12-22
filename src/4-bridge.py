@@ -659,6 +659,11 @@ class Bridge(discord.Client):
         except OSError:
             log.warning("Could not save the list of our commands", exc_info=True)
 
+    @staticmethod
+    def is_leftover(c):
+        """A command of an older version of this bot (/lol), recognised by its description."""
+        return str(c.get("description", "")).startswith("League of Legends: champions, teams, ranks")
+
     async def sync_guild(self, guild, only_if_missing=False):
         """Add/update OUR commands in this guild without removing any other commands
         (a bulk sync would delete the commands of another program using the same bot).
@@ -669,7 +674,11 @@ class Bridge(discord.Client):
             ids = {c.get("name"): c.get("id") for c in existing}
             if not hasattr(self, "_global_names"):
                 try:
-                    self._global_names = {c.get("name") for c in await self.http.get_global_commands(self.application_id)}
+                    everywhere = await self.http.get_global_commands(self.application_id)
+                    for c in [c for c in everywhere if self.is_leftover(c)]:
+                        await self.http.delete_global_command(self.application_id, c["id"])
+                        everywhere.remove(c)
+                    self._global_names = {c.get("name") for c in everywhere}
                 except Exception:
                     self._global_names = set()
             owned = self.owned_commands()
@@ -677,11 +686,11 @@ class Bridge(discord.Client):
             home = self.is_trusted(guild)
             # remove commands we added before: all of them where the bot has no business, else those that no longer exist
             now = {c.name for c in self.tree.get_commands()} if home else set()
-            if not only_if_missing or not home:
-                for c in list(existing):
-                    if c.get("name") in owned and c.get("name") not in now:
-                        await self.http.delete_guild_command(self.application_id, guild.id, c["id"])
-                        names.discard(c.get("name"))
+            for c in list(existing):
+                if (c.get("name") in owned or self.is_leftover(c)) and c.get("name") not in now:
+                    await self.http.delete_guild_command(self.application_id, guild.id, c["id"])
+                    names.discard(c.get("name"))
+                    log.info("Removed the old command /%s from %s", c.get("name"), guild.name)
             for command in self.tree.get_commands():
                 if not home:
                     continue
@@ -1022,11 +1031,11 @@ class Bridge(discord.Client):
 
     # ---- status line in the member list ("Playing …" / custom status)
     STATUS_BY_STATE = {
-        "offline": ("\U0001F534 Server offline", "dnd"),
-        "starting": ("\U0001F7E1 Server is starting…", "idle"),
-        "stuck": ("\U0001F534 Server stuck while starting · admins are on it", "dnd"),
-        "repairing": ("\U0001F6E0 Repairing the world…", "idle"),
-        "updating": ("\u2B07 Updating the game…", "idle"),
+        "offline": ("\U0001F534 7 Days: offline", "dnd"),
+        "starting": ("\U0001F7E1 7 Days: starting…", "idle"),
+        "stuck": ("\U0001F534 7 Days: stuck while starting", "dnd"),
+        "repairing": ("\U0001F6E0 7 Days: repairing the world…", "idle"),
+        "updating": ("\u2B07 7 Days: updating…", "idle"),
     }
 
     def taking_a_break(self):
@@ -1046,48 +1055,56 @@ class Bridge(discord.Client):
             await asyncio.sleep(30)
 
     def status_candidates(self):
-        """Short plain-text facts and stats for the status line (max 128 characters each)."""
+        """[(kind, text)]: short facts for the status line. Every text starts with the game it's about."""
         props = xml_props(find_server_config(self.cfg))
-        out = []
+        out, get, stats = [], props.get, self.stats
         resting = self.taking_a_break()
+
+        def add(kind, text):
+            out.append(("7dtd " + kind, "\U0001F9DF 7 Days: " + text))
         total, _ = parse_players(self._lp_cache) if self._lp_cache else (0, [])
         if total:
-            out.append("\U0001F465 %d/%s survivors online right now" % (total, props.get("ServerMaxPlayerCount", "?")))
+            add("online", "%d/%s online now" % (total, get("ServerMaxPlayerCount", "?")))
         day, clock = self._game_time
-        if day:
-            freq = int(props.get("BloodMoonFrequency") or 7) or 7
+        if day and not resting:
+            freq = int(get("BloodMoonFrequency") or 7) or 7
             left = (freq - day % freq) % freq
-            out.append("\U0001F315 Blood moon TONIGHT · day %d" % day if left == 0 else
-                       "\U0001F4C5 Day %d · blood moon in %d day%s" % (day, left, "" if left == 1 else "s"))
-        if self.cfg.server_address and not resting:
-            out.append("\U0001F310 Join us: %s" % self.cfg.server_address)
-        if self.watch.ready_at and self.server_state() == "ready":
-            up = time.time() - self.watch.ready_at
-            if up > 3600:
-                out.append("\u23F1 Online for %s without a break" % ago(up))
-        players = self.stats.data.get("players", {}).values()
-        kills = sum(p.get("zombies", 0) for p in players)
-        if kills:
-            out.append("\U0001F9DF %s zombies killed on this server so far" % format(kills, ","))
+            add("day", "blood moon TONIGHT" if left == 0 else "day %d, blood moon in %d day%s" % (
+                day, left, "" if left == 1 else "s"))
+        if not resting:
+            if self.cfg.server_address:
+                add("join", "join at %s" % self.cfg.server_address)
+            if self.watch.ready_at and self.server_state() == "ready" and time.time() - self.watch.ready_at > 3600:
+                add("up", "up for %s" % ago(time.time() - self.watch.ready_at))
+            if get("LootRespawnDays"):
+                add("loot", "loot respawns every %s days" % get("LootRespawnDays"))
+            if get("DayNightLength"):
+                add("length", "a day lasts %s minutes" % get("DayNightLength"))
+        players = stats.data.get("players", {}).values()
+        for key, text in (("zombies", "%s zombies killed"), ("deaths", "%s deaths")):
+            n = sum(p.get(key, 0) for p in players)
+            if n:
+                add(key, text % format(n, ","))
         played = sum(p.get("time", 0) for p in players)
         if played > 3600:
-            out.append("\u231B %s survived here in total" % ago(played))
-        deaths = sum(p.get("deaths", 0) for p in players)
-        if deaths:
-            out.append("\u26B0 %s deaths on this server. Respect the dead." % format(deaths, ","))
-        for f in server_facts(props, self.stats) if not resting else ():
-            out.append(re.sub(r"\*\*|\\", "", f))
+            add("time", "%s played in total" % ago(played))
+        for key, text, show in (("zombies", "most kills: %s (%s)", lambda v: format(v, ",")),
+                                ("time", "most time: %s (%s)", ago), ("deaths", "most deaths: %s (%s)", str)):
+            for who in stats.top(key, 1):
+                add("top " + key, text % (who["name"], show(who[key])))
+        if stats.data.get("peak"):
+            add("peak", "record of %d online" % stats.data["peak"])
         if self.mc is not None:
-            out.extend(self.mc.status_facts())
-        return [t[:128] for t in out if t]
+            out.extend(("mc " + kind, "⛏ Minecraft: " + text) for kind, text in self.mc.status_facts())
+        return [(kind, text[:128]) for kind, text in out]
 
     def pick_status_fact(self):
         cands = self.status_candidates()
         if not cands:
-            return "\U0001F9DF 7 Days to Die · /%s" % self.cfg.help_command
-        fresh = [t for t in cands if t.split(" ")[0] not in self._status_recent] or cands
-        text = random.choice(fresh)
-        self._status_recent.append(text.split(" ")[0])   # don't repeat the same kind of fact soon
+            return "\U0001F44B /%s shows what I can do" % self.cfg.help_command
+        fresh = [c for c in cands if c[0] not in self._status_recent] or cands
+        kind, text = random.choice(fresh)
+        self._status_recent.append(kind)     # don't repeat the same fact soon
         return text
 
     async def refresh_status(self):
@@ -1105,7 +1122,7 @@ class Bridge(discord.Client):
                 self._status_text, self._status_at = self.pick_status_fact(), time.time()
             text, status = self._status_text, "online"
         else:
-            text, status = self.STATUS_BY_STATE.get(state, ("\u2754 Server status unknown", "idle"))
+            text, status = self.STATUS_BY_STATE.get(state, ("\u2754 7 Days: status unknown", "idle"))
         self._status_state = state
         if (text, status) != self._status_shown:
             await self.change_presence(status=discord.Status(status), activity=discord.CustomActivity(name=text))

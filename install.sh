@@ -1071,8 +1071,8 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.12.0"
-CHANGELOG = "## 2.12.0\n- **The League of Legends commands are gone** (`/lol`): nobody used them. The bot is now only about your servers.\n- Commands that no longer exist are removed from Discord too, so they don't stay in the list.\n\n## 2.11.0\n**A new `/help`**\n- One page per game, with buttons: **7 Days to Die**, **Minecraft**, **League of Legends** and **Bot**. No more long menu.\n- Both games have the same layout, so you always know where to look.\n- You only see the commands you can use yourself. Players don't see admin commands any more.\n- Click a command to use it. No typing needed.\n- The start page shows which servers are online.\n\n## 2.10.0\n**Minecraft catches up with 7 Days to Die**\n- **`/mc stats`** is now a full card, from the game's own statistics (also from before the bot was there): time played, mobs killed, deaths, blocks mined, diamonds, distance, advancements, nemesis, badges and a fun fact.\n- **`/mc top`** has 12 leaderboards: time, mobs, deaths, mobs per death, blocks mined, diamonds, distance, advancements, player kills, fish, chat and sessions.\n- **`/mc world`** for admins: `difficulty`, `rule` (PvP, how many players must sleep, death messages) and `save`.\n- **No cheats**: `/mc time` and `/mc weather` are gone.\n- **World backups are uploaded** to the Minecraft backup channel when they fit, like those of 7 Days to Die.\n- The Minecraft info display shows totals of the whole world, and the status line has more Minecraft facts.\n- `/help` has separate Minecraft pages, and a list of handy console commands.\n- When Minecraft refuses a command, the bot now says so instead of showing a green check mark.\n\n## 2.9.1\n- `/bot changelog` now shows the newest update to **everyone** in the channel where you type it.\n- In other Discord servers (like a friend's), updates are posted in the **chat** channel instead of the console channel. Pick another one there with `/bot changelog channel:`.\n\n## 2.9.0\n- **The bot can have its own container**, so it stays online when you switch a game's container off. On the Proxmox host: `bash install.sh --move` (undo: `--move-back`). Settings, channels, stats and the Minecraft connection move along; the world and its backups stay with the game. The old bot is only switched off after the new one has been checked, and comes back by itself if the new one doesn't get online.\n  - Everything under `/7dtd` keeps working: live console, chat, backups (also the uploads), repair, restore, updates and diagnose. A small helper next to the game does the work there. The bot reaches it with an SSH key that can start only that helper; the game console goes through the same connection, so no settings of the game change.\n  - A repair, restore or backup that is running finishes even when the bot restarts or the connection drops.\n- **Switch the containers on and off from Discord**: `/7dtd server off` and `/mc server off` stop the game, save the world and shut the container down (frees its memory); `start` switches it on again. The bot gets a Proxmox key that can only do this, for these containers only.\n- **What's new, in Discord**: after every bot update the bot posts the changelog, in the console channel or in a channel you pick with `/bot changelog channel:`. `/bot changelog` shows it any time.\n- While 7 Days to Die is switched off there are no warnings or failed backups, the info display says *Switched off*, and the status line shows other facts (also when the game is stopped while Minecraft is running).\n- `7dtd link` in the bot's container checks the connections. `/bot settings` shows them too.\n- The installer picks the container template for this computer's processor (it could pick ARM on a normal PC).\n\n## 2.8.0\n- **Minecraft** under `/mc`: the same bot now also manages a Minecraft Java server (Paper or vanilla) that runs in its **own** container. The bot reaches it over the network: RCON for commands, the server list ping for status, and an SSH key that may only run the server's `mcctl` tool (no shell).\n  - Channels per Discord server: `/mc setup console` (live log; admins type Minecraft commands), `chat` (chat, joins, leaves, deaths, advancements, both ways), `info` (live display: address, version, players, whitelist, top players) and `backups`.\n  - `/mc status`, `players`, `info`, `stats`, `top` for everyone; `/mc server start|stop|restart` (warns players first), `cmd`, `announce`, `kick`, `ban`, `unban`, `whitelist add|remove|list|on|off`, `time`, `weather`, `update`, `diagnose` (with Claude) for admins; `/mc op` for Administrators.\n  - Backups every 6 hours (when someone played), `/mc backup now|list|keep`, and `/mc backup restore` for the server owner (always makes a safety backup first).\n  - Says when the Minecraft server is starting, ready, stopped or crashed, and warns when it takes long to start.\n  - Minecraft facts in the bot's status line, Minecraft in `/help` and `/bot settings`.\n- The installer adds the SSH client the bot needs for this.\n- Setting it up: see SETUP-GUIDE.md, Part M. The Minecraft server itself is installed by a separate script, not by this bot.\n\n## 2.7.0\n- **`/7dtd stats`**: a player's stats card. Zombie kills (and rank), deaths and kills per death, time played, level and score, distance travelled, longest session, PvP kills, nemesis and favourite victim, blood moon time and deaths, height records, chat messages, a survivor title, badges and a random fun fact. Without a name it shows you, if your Discord name matches your game name.\n- **`/7dtd top`**: leaderboards for zombie kills, time played, deaths, kills per death, distance, level, player kills, blood moon time and chat messages.\n- The bot now also records distance travelled, PvP kills, score, height records, night and blood moon play time, chat messages and who killed whom. These start counting from this version; kills, deaths, level and play time keep their history.\n\n## 2.6.1\n- `ALLOWED_GUILD_IDS`: the only Discord servers the bot works in. Every one of them gets all commands, each with its own setup; any other server gets nothing (the bot doesn't leave it, so a bot sharing the token keeps working).\n- `OWNER_IDS`: Discord user IDs that always have owner rights in those servers.\n- Each server can have its own shell channel (`/bot shell`); output goes back to the channel the command came from.\n- Backup files are uploaded in every server's backups channel.\n\n## 2.6.0\n- **The bot works fully in more than one Discord server, each with its own setup.** No buttons:\n  - In every server you (the bot's owner) are a member of, all commands work. Each server has its **own** console, chat, info and backups channels and its **own** admin role (`/7dtd setup …`, `/bot admin-role` in that server). Settings of other servers are kept in `guilds.json`; the home server's stay in `config.env`.\n  - The owner or an Administrator of such a server can set up its channels and admin role. Things that affect everything (shell, restoring backups, `/bot update`, the status line, the server address) stay with you.\n  - Game chat, server messages and the info display go to every server; what people type in a server's chat channel goes to the game.\n  - Backup files are only uploaded in the home server; other servers get the report.\n  - Servers you're not in only get `/lol` and `/help`.\n- Removed the \"Make this the home server\" and \"Turn on all commands here\" buttons and `/bot trust-server`.\n\n## 2.5.3\n- Use the bot fully in more than one Discord server. In another server, the bot's owner types `/help` and presses **Turn on all commands here** (undo: `/bot trust-server trusted:False`). Your home server keeps working exactly as before.\n  - Players there get the player commands, people with *Manage Server* there get the admin commands.\n  - Setup, restoring backups, `/bot` and the shell stay with the bot's owner only.\n  - Each channel (console, chat, info, backups, shell) can be in either server: run its `/7dtd setup …` in the server where you want it.\n- Replaces the \"Make this the home server\" button from 2.5.2.\n- `/help` shows channels from another server as text, and hides the shell channel from people who can't use it.\n\n## 2.5.2\n- `/help` in a server that isn't the bot's home now only shows the League commands, also for the bot's owner (it showed the home server's channels).\n- Moving to another Discord server: in that server, `/help` gives the bot's owner a **Make this the home server** button. The game and bot commands move there and leave the old server; the old channels and admin role are forgotten, so you pick them again with `/7dtd setup`.\n\n## 2.5.1\n- **Safe to add the bot to other Discord servers.** Your server is now the bot's home server (`HOME_GUILD_ID`, found by itself). In any other server the bot only has `/lol` and `/help`; owners and admins there get **no** control over the game server, backups or the shell.\n- `/lol leaderboard` shows only the people who linked in that server.\n- An empty `/lol link` now explains how to link instead of unlinking you. To unlink: `/lol link unlink:True`.\n\n## 2.5.0\n- **League of Legends** commands under `/lol`:\n  - `/lol champion` (abilities with cooldowns, tips, how to play against it, build links), `/lol item`, `/lol patch`, `/lol random` (random champion, by class, with a lane).\n  - `/lol teams`: splits everyone in your voice channel (or a list of names) into two random teams, with random lanes and champions if you want, and a **Reroll** button.\n  - With a free Riot API key: `/lol link` your Riot ID, `/lol profile` (rank, best champions, last games), `/lol live` (who's in the game right now), `/lol rotation` (free champions), `/lol leaderboard` (everyone who linked, by Solo/Duo rank).\n- Ready for a big server:\n  - Cooldowns on the heavier commands, and server info is cached for a few seconds, so 100 people can't flood the game console.\n  - Discord → game chat: at most 5 messages per 15 seconds per person (⏳ = too fast), game colour codes are removed, long names and messages are cut short.\n  - A command that fails now gives a clear message instead of \"The application did not respond\".\n  - `/bot` is only shown to people with *Manage Server*.\n- Code split into smaller files (no changes in behaviour).\n\n## 2.4.0\n- `/7dtd backup restore` can now fix a broken world with a backup you pick: **only the damaged map parts** (the rest of the world keeps all progress since the backup, the default) or **the whole world**. It checks first and only stops the server when there is something to fix. A whole-world restore of a backup that is itself damaged is refused.\n- `/7dtd backup keep`: keep a known-good backup forever, so it's never cleaned up.\n- Backups show when they were made and whether they're ✅ clean or ⚠ damaged; 📌 marks kept ones.\n- Automatic world backups now run every 6 hours, also when nobody played (`BACKUP_ONLY_WHEN_PLAYED=true` for the old behaviour).\n- In the container's shell: `7dtd backups` and `7dtd restore <backup|newest> [--whole-world]`.\n- The bot notices a server restart even when the game rewrites its log file under the same name.\n\n## 2.3.0\n- Only the game server commands still start with `/7dtd`. General bot commands moved out, so the bot can do other things later:\n  - `/help` (was `/7dtd help`): every command of the bot, by category.\n  - `/bot update` (was `/7dtd bot-update`), `/bot settings` (was `/7dtd setup show`), `/bot status-line` (was `/7dtd setup status`).\n  - `/bot shell`, `/bot shell-user`, `/bot admin-role` (were under `/7dtd setup`).\n- If another program on the same bot already has a `/help` or `/bot` command, the bot leaves it alone and tells you in the console channel.\n\n## 2.2.0\n- New `/7dtd help`: an overview with categories and a menu to browse them (Server info, Fun, Players & chat, Server control, Fix & backups, Setup, Game console commands, Channels & automatic). It shows which commands you may use, and `category:` jumps straight to one.\n- The bot's status in the member list now shows a new server fact or stat every hour (players online, blood moon, top zombie slayer, total kills…), and the server state when it's offline, starting or stuck.\n- `/7dtd setup status`: turn the status facts on or off and choose how often they change.\n\n## 2.1.0\n- The bot watches the game's log: it says when the server is starting, when players can join, and warns when it gets stuck while loading.\n- `/7dtd repair` (and `7dtd repair` in the container's shell): finds damaged world files, restores them from backups (or resets those areas only if you allow it), restarts the server and checks it loads.\n- Stuck because of damaged world files? The bot fixes it by itself when the backups have good copies.\n- Automatic world backups every 6 hours (when someone played), before game updates and before repairs. `/7dtd backup now|list|restore`. Posted in a backups channel, with the file when it fits Discord's limit.\n- Live info display (`/7dtd setup info`): address, port, password, players, day, blood moon, uptime, top zombie slayers and rotating facts. `/7dtd info` shows it to you.\n- `/7dtd diagnose`: checks the server; with an Anthropic API key, Claude explains what's wrong and how to fix it.\n- The game service now saves the world before it stops (also when the container shuts down) and restarts after a crash.\n- Disk-almost-full warning. `/7dtd bot-update` also accepts an uploaded `install.sh`.\n- Uninstalling keeps the world backups.\n\n## 2.0.0\n- The bot now updates itself: new versions install automatically (`/7dtd bot-update` to do it by hand).\n- If a new version doesn't start, the previous one is put back automatically.\n- `/7dtd update`: update the game server to the newest 7 Days to Die version from Discord.\n- `/7dtd help`, colour-coded embeds for console, chat and shell.\n- Start/stop/restart, kick/ban, fun commands, channel setup from Discord, shell channel.\n"      # filled in by build.sh with the newest entries of CHANGELOG.md
+BOT_VERSION = "2.12.1"
+CHANGELOG = "## 2.12.1\n- The bot's status always says which game it's about, and is shorter: `🧟 7 Days: 59 deaths` or `⛏ Minecraft: 1,204 blocks mined`.\n- Leftover `/lol` commands are recognised and removed from Discord, also when the first try fails.\n\n## 2.12.0\n- **The League of Legends commands are gone** (`/lol`): nobody used them. The bot is now only about your servers.\n- Commands that no longer exist are removed from Discord too, so they don't stay in the list.\n\n## 2.11.0\n**A new `/help`**\n- One page per game, with buttons: **7 Days to Die**, **Minecraft**, **League of Legends** and **Bot**. No more long menu.\n- Both games have the same layout, so you always know where to look.\n- You only see the commands you can use yourself. Players don't see admin commands any more.\n- Click a command to use it. No typing needed.\n- The start page shows which servers are online.\n\n## 2.10.0\n**Minecraft catches up with 7 Days to Die**\n- **`/mc stats`** is now a full card, from the game's own statistics (also from before the bot was there): time played, mobs killed, deaths, blocks mined, diamonds, distance, advancements, nemesis, badges and a fun fact.\n- **`/mc top`** has 12 leaderboards: time, mobs, deaths, mobs per death, blocks mined, diamonds, distance, advancements, player kills, fish, chat and sessions.\n- **`/mc world`** for admins: `difficulty`, `rule` (PvP, how many players must sleep, death messages) and `save`.\n- **No cheats**: `/mc time` and `/mc weather` are gone.\n- **World backups are uploaded** to the Minecraft backup channel when they fit, like those of 7 Days to Die.\n- The Minecraft info display shows totals of the whole world, and the status line has more Minecraft facts.\n- `/help` has separate Minecraft pages, and a list of handy console commands.\n- When Minecraft refuses a command, the bot now says so instead of showing a green check mark.\n\n## 2.9.1\n- `/bot changelog` now shows the newest update to **everyone** in the channel where you type it.\n- In other Discord servers (like a friend's), updates are posted in the **chat** channel instead of the console channel. Pick another one there with `/bot changelog channel:`.\n\n## 2.9.0\n- **The bot can have its own container**, so it stays online when you switch a game's container off. On the Proxmox host: `bash install.sh --move` (undo: `--move-back`). Settings, channels, stats and the Minecraft connection move along; the world and its backups stay with the game. The old bot is only switched off after the new one has been checked, and comes back by itself if the new one doesn't get online.\n  - Everything under `/7dtd` keeps working: live console, chat, backups (also the uploads), repair, restore, updates and diagnose. A small helper next to the game does the work there. The bot reaches it with an SSH key that can start only that helper; the game console goes through the same connection, so no settings of the game change.\n  - A repair, restore or backup that is running finishes even when the bot restarts or the connection drops.\n- **Switch the containers on and off from Discord**: `/7dtd server off` and `/mc server off` stop the game, save the world and shut the container down (frees its memory); `start` switches it on again. The bot gets a Proxmox key that can only do this, for these containers only.\n- **What's new, in Discord**: after every bot update the bot posts the changelog, in the console channel or in a channel you pick with `/bot changelog channel:`. `/bot changelog` shows it any time.\n- While 7 Days to Die is switched off there are no warnings or failed backups, the info display says *Switched off*, and the status line shows other facts (also when the game is stopped while Minecraft is running).\n- `7dtd link` in the bot's container checks the connections. `/bot settings` shows them too.\n- The installer picks the container template for this computer's processor (it could pick ARM on a normal PC).\n\n## 2.8.0\n- **Minecraft** under `/mc`: the same bot now also manages a Minecraft Java server (Paper or vanilla) that runs in its **own** container. The bot reaches it over the network: RCON for commands, the server list ping for status, and an SSH key that may only run the server's `mcctl` tool (no shell).\n  - Channels per Discord server: `/mc setup console` (live log; admins type Minecraft commands), `chat` (chat, joins, leaves, deaths, advancements, both ways), `info` (live display: address, version, players, whitelist, top players) and `backups`.\n  - `/mc status`, `players`, `info`, `stats`, `top` for everyone; `/mc server start|stop|restart` (warns players first), `cmd`, `announce`, `kick`, `ban`, `unban`, `whitelist add|remove|list|on|off`, `time`, `weather`, `update`, `diagnose` (with Claude) for admins; `/mc op` for Administrators.\n  - Backups every 6 hours (when someone played), `/mc backup now|list|keep`, and `/mc backup restore` for the server owner (always makes a safety backup first).\n  - Says when the Minecraft server is starting, ready, stopped or crashed, and warns when it takes long to start.\n  - Minecraft facts in the bot's status line, Minecraft in `/help` and `/bot settings`.\n- The installer adds the SSH client the bot needs for this.\n- Setting it up: see SETUP-GUIDE.md, Part M. The Minecraft server itself is installed by a separate script, not by this bot.\n\n## 2.7.0\n- **`/7dtd stats`**: a player's stats card. Zombie kills (and rank), deaths and kills per death, time played, level and score, distance travelled, longest session, PvP kills, nemesis and favourite victim, blood moon time and deaths, height records, chat messages, a survivor title, badges and a random fun fact. Without a name it shows you, if your Discord name matches your game name.\n- **`/7dtd top`**: leaderboards for zombie kills, time played, deaths, kills per death, distance, level, player kills, blood moon time and chat messages.\n- The bot now also records distance travelled, PvP kills, score, height records, night and blood moon play time, chat messages and who killed whom. These start counting from this version; kills, deaths, level and play time keep their history.\n\n## 2.6.1\n- `ALLOWED_GUILD_IDS`: the only Discord servers the bot works in. Every one of them gets all commands, each with its own setup; any other server gets nothing (the bot doesn't leave it, so a bot sharing the token keeps working).\n- `OWNER_IDS`: Discord user IDs that always have owner rights in those servers.\n- Each server can have its own shell channel (`/bot shell`); output goes back to the channel the command came from.\n- Backup files are uploaded in every server's backups channel.\n\n## 2.6.0\n- **The bot works fully in more than one Discord server, each with its own setup.** No buttons:\n  - In every server you (the bot's owner) are a member of, all commands work. Each server has its **own** console, chat, info and backups channels and its **own** admin role (`/7dtd setup …`, `/bot admin-role` in that server). Settings of other servers are kept in `guilds.json`; the home server's stay in `config.env`.\n  - The owner or an Administrator of such a server can set up its channels and admin role. Things that affect everything (shell, restoring backups, `/bot update`, the status line, the server address) stay with you.\n  - Game chat, server messages and the info display go to every server; what people type in a server's chat channel goes to the game.\n  - Backup files are only uploaded in the home server; other servers get the report.\n  - Servers you're not in only get `/lol` and `/help`.\n- Removed the \"Make this the home server\" and \"Turn on all commands here\" buttons and `/bot trust-server`.\n\n## 2.5.3\n- Use the bot fully in more than one Discord server. In another server, the bot's owner types `/help` and presses **Turn on all commands here** (undo: `/bot trust-server trusted:False`). Your home server keeps working exactly as before.\n  - Players there get the player commands, people with *Manage Server* there get the admin commands.\n  - Setup, restoring backups, `/bot` and the shell stay with the bot's owner only.\n  - Each channel (console, chat, info, backups, shell) can be in either server: run its `/7dtd setup …` in the server where you want it.\n- Replaces the \"Make this the home server\" button from 2.5.2.\n- `/help` shows channels from another server as text, and hides the shell channel from people who can't use it.\n\n## 2.5.2\n- `/help` in a server that isn't the bot's home now only shows the League commands, also for the bot's owner (it showed the home server's channels).\n- Moving to another Discord server: in that server, `/help` gives the bot's owner a **Make this the home server** button. The game and bot commands move there and leave the old server; the old channels and admin role are forgotten, so you pick them again with `/7dtd setup`.\n\n## 2.5.1\n- **Safe to add the bot to other Discord servers.** Your server is now the bot's home server (`HOME_GUILD_ID`, found by itself). In any other server the bot only has `/lol` and `/help`; owners and admins there get **no** control over the game server, backups or the shell.\n- `/lol leaderboard` shows only the people who linked in that server.\n- An empty `/lol link` now explains how to link instead of unlinking you. To unlink: `/lol link unlink:True`.\n\n## 2.5.0\n- **League of Legends** commands under `/lol`:\n  - `/lol champion` (abilities with cooldowns, tips, how to play against it, build links), `/lol item`, `/lol patch`, `/lol random` (random champion, by class, with a lane).\n  - `/lol teams`: splits everyone in your voice channel (or a list of names) into two random teams, with random lanes and champions if you want, and a **Reroll** button.\n  - With a free Riot API key: `/lol link` your Riot ID, `/lol profile` (rank, best champions, last games), `/lol live` (who's in the game right now), `/lol rotation` (free champions), `/lol leaderboard` (everyone who linked, by Solo/Duo rank).\n- Ready for a big server:\n  - Cooldowns on the heavier commands, and server info is cached for a few seconds, so 100 people can't flood the game console.\n  - Discord → game chat: at most 5 messages per 15 seconds per person (⏳ = too fast), game colour codes are removed, long names and messages are cut short.\n  - A command that fails now gives a clear message instead of \"The application did not respond\".\n  - `/bot` is only shown to people with *Manage Server*.\n- Code split into smaller files (no changes in behaviour).\n\n## 2.4.0\n- `/7dtd backup restore` can now fix a broken world with a backup you pick: **only the damaged map parts** (the rest of the world keeps all progress since the backup, the default) or **the whole world**. It checks first and only stops the server when there is something to fix. A whole-world restore of a backup that is itself damaged is refused.\n- `/7dtd backup keep`: keep a known-good backup forever, so it's never cleaned up.\n- Backups show when they were made and whether they're ✅ clean or ⚠ damaged; 📌 marks kept ones.\n- Automatic world backups now run every 6 hours, also when nobody played (`BACKUP_ONLY_WHEN_PLAYED=true` for the old behaviour).\n- In the container's shell: `7dtd backups` and `7dtd restore <backup|newest> [--whole-world]`.\n- The bot notices a server restart even when the game rewrites its log file under the same name.\n\n## 2.3.0\n- Only the game server commands still start with `/7dtd`. General bot commands moved out, so the bot can do other things later:\n  - `/help` (was `/7dtd help`): every command of the bot, by category.\n  - `/bot update` (was `/7dtd bot-update`), `/bot settings` (was `/7dtd setup show`), `/bot status-line` (was `/7dtd setup status`).\n  - `/bot shell`, `/bot shell-user`, `/bot admin-role` (were under `/7dtd setup`).\n- If another program on the same bot already has a `/help` or `/bot` command, the bot leaves it alone and tells you in the console channel.\n\n## 2.2.0\n- New `/7dtd help`: an overview with categories and a menu to browse them (Server info, Fun, Players & chat, Server control, Fix & backups, Setup, Game console commands, Channels & automatic). It shows which commands you may use, and `category:` jumps straight to one.\n- The bot's status in the member list now shows a new server fact or stat every hour (players online, blood moon, top zombie slayer, total kills…), and the server state when it's offline, starting or stuck.\n- `/7dtd setup status`: turn the status facts on or off and choose how often they change.\n\n## 2.1.0\n- The bot watches the game's log: it says when the server is starting, when players can join, and warns when it gets stuck while loading.\n- `/7dtd repair` (and `7dtd repair` in the container's shell): finds damaged world files, restores them from backups (or resets those areas only if you allow it), restarts the server and checks it loads.\n- Stuck because of damaged world files? The bot fixes it by itself when the backups have good copies.\n- Automatic world backups every 6 hours (when someone played), before game updates and before repairs. `/7dtd backup now|list|restore`. Posted in a backups channel, with the file when it fits Discord's limit.\n- Live info display (`/7dtd setup info`): address, port, password, players, day, blood moon, uptime, top zombie slayers and rotating facts. `/7dtd info` shows it to you.\n- `/7dtd diagnose`: checks the server; with an Anthropic API key, Claude explains what's wrong and how to fix it.\n- The game service now saves the world before it stops (also when the container shuts down) and restarts after a crash.\n- Disk-almost-full warning. `/7dtd bot-update` also accepts an uploaded `install.sh`.\n- Uninstalling keeps the world backups.\n\n"      # filled in by build.sh with the newest entries of CHANGELOG.md
 
 # --------------------------------------------------------------------------- config
 
@@ -3826,6 +3826,11 @@ class Bridge(discord.Client):
         except OSError:
             log.warning("Could not save the list of our commands", exc_info=True)
 
+    @staticmethod
+    def is_leftover(c):
+        """A command of an older version of this bot (/lol), recognised by its description."""
+        return str(c.get("description", "")).startswith("League of Legends: champions, teams, ranks")
+
     async def sync_guild(self, guild, only_if_missing=False):
         """Add/update OUR commands in this guild without removing any other commands
         (a bulk sync would delete the commands of another program using the same bot).
@@ -3836,7 +3841,11 @@ class Bridge(discord.Client):
             ids = {c.get("name"): c.get("id") for c in existing}
             if not hasattr(self, "_global_names"):
                 try:
-                    self._global_names = {c.get("name") for c in await self.http.get_global_commands(self.application_id)}
+                    everywhere = await self.http.get_global_commands(self.application_id)
+                    for c in [c for c in everywhere if self.is_leftover(c)]:
+                        await self.http.delete_global_command(self.application_id, c["id"])
+                        everywhere.remove(c)
+                    self._global_names = {c.get("name") for c in everywhere}
                 except Exception:
                     self._global_names = set()
             owned = self.owned_commands()
@@ -3844,11 +3853,11 @@ class Bridge(discord.Client):
             home = self.is_trusted(guild)
             # remove commands we added before: all of them where the bot has no business, else those that no longer exist
             now = {c.name for c in self.tree.get_commands()} if home else set()
-            if not only_if_missing or not home:
-                for c in list(existing):
-                    if c.get("name") in owned and c.get("name") not in now:
-                        await self.http.delete_guild_command(self.application_id, guild.id, c["id"])
-                        names.discard(c.get("name"))
+            for c in list(existing):
+                if (c.get("name") in owned or self.is_leftover(c)) and c.get("name") not in now:
+                    await self.http.delete_guild_command(self.application_id, guild.id, c["id"])
+                    names.discard(c.get("name"))
+                    log.info("Removed the old command /%s from %s", c.get("name"), guild.name)
             for command in self.tree.get_commands():
                 if not home:
                     continue
@@ -4189,11 +4198,11 @@ class Bridge(discord.Client):
 
     # ---- status line in the member list ("Playing …" / custom status)
     STATUS_BY_STATE = {
-        "offline": ("\U0001F534 Server offline", "dnd"),
-        "starting": ("\U0001F7E1 Server is starting…", "idle"),
-        "stuck": ("\U0001F534 Server stuck while starting · admins are on it", "dnd"),
-        "repairing": ("\U0001F6E0 Repairing the world…", "idle"),
-        "updating": ("\u2B07 Updating the game…", "idle"),
+        "offline": ("\U0001F534 7 Days: offline", "dnd"),
+        "starting": ("\U0001F7E1 7 Days: starting…", "idle"),
+        "stuck": ("\U0001F534 7 Days: stuck while starting", "dnd"),
+        "repairing": ("\U0001F6E0 7 Days: repairing the world…", "idle"),
+        "updating": ("\u2B07 7 Days: updating…", "idle"),
     }
 
     def taking_a_break(self):
@@ -4213,48 +4222,56 @@ class Bridge(discord.Client):
             await asyncio.sleep(30)
 
     def status_candidates(self):
-        """Short plain-text facts and stats for the status line (max 128 characters each)."""
+        """[(kind, text)]: short facts for the status line. Every text starts with the game it's about."""
         props = xml_props(find_server_config(self.cfg))
-        out = []
+        out, get, stats = [], props.get, self.stats
         resting = self.taking_a_break()
+
+        def add(kind, text):
+            out.append(("7dtd " + kind, "\U0001F9DF 7 Days: " + text))
         total, _ = parse_players(self._lp_cache) if self._lp_cache else (0, [])
         if total:
-            out.append("\U0001F465 %d/%s survivors online right now" % (total, props.get("ServerMaxPlayerCount", "?")))
+            add("online", "%d/%s online now" % (total, get("ServerMaxPlayerCount", "?")))
         day, clock = self._game_time
-        if day:
-            freq = int(props.get("BloodMoonFrequency") or 7) or 7
+        if day and not resting:
+            freq = int(get("BloodMoonFrequency") or 7) or 7
             left = (freq - day % freq) % freq
-            out.append("\U0001F315 Blood moon TONIGHT · day %d" % day if left == 0 else
-                       "\U0001F4C5 Day %d · blood moon in %d day%s" % (day, left, "" if left == 1 else "s"))
-        if self.cfg.server_address and not resting:
-            out.append("\U0001F310 Join us: %s" % self.cfg.server_address)
-        if self.watch.ready_at and self.server_state() == "ready":
-            up = time.time() - self.watch.ready_at
-            if up > 3600:
-                out.append("\u23F1 Online for %s without a break" % ago(up))
-        players = self.stats.data.get("players", {}).values()
-        kills = sum(p.get("zombies", 0) for p in players)
-        if kills:
-            out.append("\U0001F9DF %s zombies killed on this server so far" % format(kills, ","))
+            add("day", "blood moon TONIGHT" if left == 0 else "day %d, blood moon in %d day%s" % (
+                day, left, "" if left == 1 else "s"))
+        if not resting:
+            if self.cfg.server_address:
+                add("join", "join at %s" % self.cfg.server_address)
+            if self.watch.ready_at and self.server_state() == "ready" and time.time() - self.watch.ready_at > 3600:
+                add("up", "up for %s" % ago(time.time() - self.watch.ready_at))
+            if get("LootRespawnDays"):
+                add("loot", "loot respawns every %s days" % get("LootRespawnDays"))
+            if get("DayNightLength"):
+                add("length", "a day lasts %s minutes" % get("DayNightLength"))
+        players = stats.data.get("players", {}).values()
+        for key, text in (("zombies", "%s zombies killed"), ("deaths", "%s deaths")):
+            n = sum(p.get(key, 0) for p in players)
+            if n:
+                add(key, text % format(n, ","))
         played = sum(p.get("time", 0) for p in players)
         if played > 3600:
-            out.append("\u231B %s survived here in total" % ago(played))
-        deaths = sum(p.get("deaths", 0) for p in players)
-        if deaths:
-            out.append("\u26B0 %s deaths on this server. Respect the dead." % format(deaths, ","))
-        for f in server_facts(props, self.stats) if not resting else ():
-            out.append(re.sub(r"\*\*|\\", "", f))
+            add("time", "%s played in total" % ago(played))
+        for key, text, show in (("zombies", "most kills: %s (%s)", lambda v: format(v, ",")),
+                                ("time", "most time: %s (%s)", ago), ("deaths", "most deaths: %s (%s)", str)):
+            for who in stats.top(key, 1):
+                add("top " + key, text % (who["name"], show(who[key])))
+        if stats.data.get("peak"):
+            add("peak", "record of %d online" % stats.data["peak"])
         if self.mc is not None:
-            out.extend(self.mc.status_facts())
-        return [t[:128] for t in out if t]
+            out.extend(("mc " + kind, "⛏ Minecraft: " + text) for kind, text in self.mc.status_facts())
+        return [(kind, text[:128]) for kind, text in out]
 
     def pick_status_fact(self):
         cands = self.status_candidates()
         if not cands:
-            return "\U0001F9DF 7 Days to Die · /%s" % self.cfg.help_command
-        fresh = [t for t in cands if t.split(" ")[0] not in self._status_recent] or cands
-        text = random.choice(fresh)
-        self._status_recent.append(text.split(" ")[0])   # don't repeat the same kind of fact soon
+            return "\U0001F44B /%s shows what I can do" % self.cfg.help_command
+        fresh = [c for c in cands if c[0] not in self._status_recent] or cands
+        kind, text = random.choice(fresh)
+        self._status_recent.append(kind)     # don't repeat the same fact soon
         return text
 
     async def refresh_status(self):
@@ -4272,7 +4289,7 @@ class Bridge(discord.Client):
                 self._status_text, self._status_at = self.pick_status_fact(), time.time()
             text, status = self._status_text, "online"
         else:
-            text, status = self.STATUS_BY_STATE.get(state, ("\u2754 Server status unknown", "idle"))
+            text, status = self.STATUS_BY_STATE.get(state, ("\u2754 7 Days: status unknown", "idle"))
         self._status_state = state
         if (text, status) != self._status_shown:
             await self.change_presence(status=discord.Status(status), activity=discord.CustomActivity(name=text))
@@ -7645,29 +7662,30 @@ class Minecraft:
 
     # ---- status line facts
     def status_facts(self):
+        """[(kind, text)], without the game's name: the status line puts that in front"""
         out = []
-        if self.state == "ready":
-            if self.online:
-                out.append("⛏ %d playing Minecraft right now" % len(self.online))
-            addr = self.join_address()
-            if addr:
-                out.append("⛏ Minecraft: %s" % addr)
+
         def number(v):
             return format(int(v), ",")
+        if self.state == "ready":
+            if self.online:
+                out.append(("online", "%d online now" % len(self.online)))
+            if self.join_address():
+                out.append(("join", "join at %s" % self.join_address()))
+        everyone = self.stats.everyone()
+        for key, least, text in (("mined", 1000, "%s blocks mined"), ("mobs", 100, "%s mobs killed"),
+                                 ("deaths", 1, "%s deaths"), ("diamonds", 5, "%s diamond ore found")):
+            n = sum(p.get(key) or 0 for p in everyone)
+            if n >= least:
+                out.append((key, text % number(n)))
         for key, least, text, show in (
-                ("time", 3600, "⛏ Most Minecraft time: %s (%s)", ago),
-                ("mobs", 50, "⚔ Top monster hunter: %s (%s mobs)", number),
-                ("mined", 500, "⛏ Hardest worker: %s (%s blocks mined)", number),
-                ("diamonds", 5, "\U0001F48E Most diamond ore: %s (%s)", number),
-                ("dist", 10000, "\U0001F9ED Greatest explorer: %s (%s)", lambda v: "%.0f km" % (v / 1000)),
-                ("deaths", 5, "\U0001F480 Most Minecraft deaths: %s (%s)", number),
-                ("fish", 10, "\U0001F3A3 Best fisher: %s (%s fish)", number)):
+                ("time", 3600, "most time: %s (%s)", ago), ("mobs", 50, "most mobs killed: %s (%s)", number),
+                ("mined", 500, "most blocks mined: %s (%s)", number), ("diamonds", 5, "most diamonds: %s (%s)", number),
+                ("dist", 10000, "travelled most: %s (%s)", lambda v: "%.0f km" % (v / 1000)),
+                ("deaths", 3, "most deaths: %s (%s)", number), ("fish", 10, "most fish: %s (%s)", number)):
             top = self.stats.top(key, 1)
             if top and top[0][key] >= least:
-                out.append(text % (top[0]["name"], show(top[0][key])))
-        total = sum(p.get("mined", 0) for p in self.stats.everyone())
-        if total >= 10000:
-            out.append("⛏ %s blocks mined in Minecraft so far" % number(total))
+                out.append(("top " + key, text % (top[0]["name"], show(top[0][key]))))
         return out
 
 

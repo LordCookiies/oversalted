@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.12.1
+- The bot's status always says which game it's about, and is shorter: `🧟 7 Days: 59 deaths` or `⛏ Minecraft: 1,204 blocks mined`.
+- Leftover `/lol` commands are recognised and removed from Discord, also when the first try fails.
+
 ## 2.12.0
 - **The League of Legends commands are gone** (`/lol`): nobody used them. The bot is now only about your servers.
 - Commands that no longer exist are removed from Discord too, so they don't stay in the list.
