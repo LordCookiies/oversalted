@@ -108,8 +108,9 @@ class Rcon:
         """-> the answer text. Raises ConnectionError / PermissionError / asyncio.TimeoutError."""
         async with self.lock:
             for attempt in (1, 2):
+                fresh = not self.connected
                 try:
-                    if not self.connected:
+                    if fresh:
                         await self._connect()
                     want = await self._packet(2, cmd)
                     parts = []
@@ -131,7 +132,9 @@ class Rcon:
                 except (OSError, ConnectionError, asyncio.IncompleteReadError, asyncio.TimeoutError, struct.error) as ex:
                     self.close()
                     self.last_error = str(ex) or type(ex).__name__
-                    if attempt == 2:
+                    # retry only when an old connection turned out closed (server restarted); after a timeout the
+                    # command may have run already, and must not run twice
+                    if attempt == 2 or fresh or isinstance(ex, asyncio.TimeoutError):
                         raise ConnectionError(self.last_error)
 
 
@@ -1093,7 +1096,7 @@ def register_mc(bot, k):
                 "stop": "The world was saved and the server stopped.",
                 "restart": "Restarting. I'll say when players can join."}[act], footer=by(inter)))
             mc.service = {}
-            if act != "stop":
+            if act == "restart" or (act == "start" and not mc.reachable()):
                 mc.set_state("starting", "command")
         else:
             await inter.followup.send(embed=err_embed("`%s` failed:\n```\n%s\n```" % (
