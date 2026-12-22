@@ -8,7 +8,7 @@
 * Optional private "shell" channel: a real shell on the machine/container, for the owner only.
 * Game commands under /7dtd: status, players, cmd, server, kick, ban, unban, announce,
   slap, spawn, horde, airdrop, time, update, repair, diagnose, backup, info, setup ...
-* General commands: /help (every command by category) and /bot (settings, permissions,
+* General commands: /help (every command, one page per game) and /bot (settings, permissions,
   shell channel, status line, bot updates).
 * Watches the game log: says when the server is ready, warns when it gets stuck while starting.
 * World backups (also posted in Discord when they fit) and an all-in-one repair for damaged world files.
@@ -45,7 +45,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.10.0"
+BOT_VERSION = "2.11.0"
 CHANGELOG = "__CHANGELOG__"      # filled in by build.sh with the newest entries of CHANGELOG.md
 
 # --------------------------------------------------------------------------- config

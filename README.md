@@ -14,7 +14,7 @@ Manage your 7 Days to Die dedicated server from Discord:
 - **Its own container** (optional): the bot stays online while a game's container is off, and can switch the containers on and off (`bash install.sh --move`; SETUP-GUIDE.md, Part N).
 - **League of Legends** (`/lol`): champion and item info, random teams for custom games with a Reroll button, and with a Riot API key: profiles, live games, free rotation and a server leaderboard.
 - **Built for big servers**: cooldowns, caching, a chat spam limit and friendly error messages.
-- **Help menu**: `/help` shows every command by category, with a menu to browse them.
+- **Help menu**: `/help` has one page per game with buttons, shows only what you can use, and its commands are clickable.
 - **Commands**: game server commands under `/7dtd`, general ones under `/bot` (`/bot settings`, `/bot update`, …).
 - **Status facts**: the bot's status shows a new server fact or stat every hour.
 - **Updates itself**: new versions are downloaded from `UPDATE_URL` and installed automatically, with automatic rollback if the new version doesn't start (`/bot update` to do it by hand).

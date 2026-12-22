@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.11.0
+**A new `/help`**
+- One page per game, with buttons: **7 Days to Die**, **Minecraft**, **League of Legends** and **Bot**. No more long menu.
+- Both games have the same layout, so you always know where to look.
+- You only see the commands you can use yourself. Players don't see admin commands any more.
+- Click a command to use it. No typing needed.
+- The start page shows which servers are online.
+
 ## 2.10.0
 **Minecraft catches up with 7 Days to Die**
 - **`/mc stats`** is now a full card, from the game's own statistics (also from before the bot was there): time played, mobs killed, deaths, blocks mined, diamonds, distance, advancements, nemesis, badges and a fun fact.

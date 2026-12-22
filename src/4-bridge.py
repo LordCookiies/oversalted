@@ -576,6 +576,7 @@ class Bridge(discord.Client):
         self.owner_ids = set(cfg.extra_owners)
         self.shell_out = 0              # channel the running shell command came from
         self._announced = None
+        self.command_ids = {}         # Discord server -> {command: its ID there}
         self._warned = set()
         self.guild_settings = {}
         try:
@@ -665,6 +666,7 @@ class Bridge(discord.Client):
         try:
             existing = await self.http.get_guild_commands(self.application_id, guild.id)
             names = {c.get("name") for c in existing}
+            ids = {c.get("name"): c.get("id") for c in existing}
             if not hasattr(self, "_global_names"):
                 try:
                     self._global_names = {c.get("name") for c in await self.http.get_global_commands(self.application_id)}
@@ -694,10 +696,13 @@ class Bridge(discord.Client):
                             ORANGE))
                     continue
                 mine.append(command)
+            self.command_ids[guild.id] = {c.name: ids[c.name] for c in mine if ids.get(c.name)}   # for clickable commands
             if only_if_missing and all(c.name in names for c in mine):
                 return
             for command in mine:
-                await self.http.upsert_guild_command(self.application_id, guild.id, command.to_dict(self.tree))
+                made = await self.http.upsert_guild_command(self.application_id, guild.id, command.to_dict(self.tree))
+                if made and made.get("id"):
+                    self.command_ids[guild.id][command.name] = made["id"]
             if not owned.issuperset(c.name for c in mine):
                 self.save_owned(owned | {c.name for c in mine})
             log.info("Slash commands (%s) registered in %s", " ".join("/" + c.name for c in mine), guild.name)
@@ -1845,16 +1850,20 @@ class Bridge(discord.Client):
             self._version_at = time.time()
             self._version = await self.game_version()
 
-    def build_info_embed(self):
-        c = self.cfg
-        props = xml_props(find_server_config(c))
-        state = self.server_state()
-        label, colour = {
+    def state_look(self):
+        """(label, colour) of the 7 Days to Die server right now"""
+        return {
             "ready": ("\U0001F7E2 Online", GREEN), "starting": ("\U0001F7E1 Starting…", YELLOW),
             "stuck": ("\U0001F534 Stuck while starting", RED), "offline": ("⚫ Offline", SLATE),
             "off": ("\U0001F4A4 Switched off", SLATE),
             "repairing": ("\U0001F6E0 Being repaired", ORANGE), "updating": ("⬇ Updating", BLURPLE),
-        }.get(state, ("❔ Unknown", SLATE))
+        }.get(self.server_state(), ("❔ Unknown", SLATE))
+
+    def build_info_embed(self):
+        c = self.cfg
+        props = xml_props(find_server_config(c))
+        state = self.server_state()
+        label, colour = self.state_look()
         name = re.sub(r"\[[0-9a-fA-F]{6}\]|\[-\]", "", props.get("ServerName") or "7 Days to Die server")
         desc = re.sub(r"\[[0-9a-fA-F]{6}\]|\[-\]", "", props.get("ServerDescription") or "")
         e = discord.Embed(title="\U0001F9DF " + name[:240], description=esc(desc)[:500] or None, color=colour)

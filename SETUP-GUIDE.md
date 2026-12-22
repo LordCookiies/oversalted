@@ -163,7 +163,7 @@ From the container's shell (`pct enter 114`): `7dtd backups` lists them, `7dtd r
 
 ## Part G: All commands
 
-Type **`/help`** in Discord any time: pick a category in its menu to see the commands, including handy game console commands. 🔒 = admins, 👑 = server owner / Discord admins.
+Type **`/help`** in Discord any time and press a button: one page per game. You only see what you can use, and you can click a command to use it. 🔒 = admins, 👑 = server owner / Discord admins.
 
 | Command | What it does |
 |---|---|
