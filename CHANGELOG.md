@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.12.2
+- **Minecraft joins, leaves, deaths and advancements show up in the chat channel again.** Newer Paper versions write them differently in the log, so the bot missed them.
+
 ## 2.12.1
 - The bot's status always says which game it's about, and is shorter: `🧟 7 Days: 59 deaths` or `⛏ Minecraft: 1,204 blocks mined`.
 - Leftover `/lol` commands are recognised and removed from Discord, also when the first try fails.

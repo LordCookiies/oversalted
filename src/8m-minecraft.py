@@ -13,6 +13,7 @@ import struct
 
 MC_LOG_RE = re.compile(r"^\[(?:\d{4}-\d\d-\d\d )?(\d\d:\d\d:\d\d)(?: (\w+))?\]:? (?:\[([^\]]*?)/(\w+)\]:? )?(.*)$")
 MC_CHAT_RE = re.compile(r"^(?:\[Not Secure\] )?<([^<>]{1,40})> (.*)$")
+MC_SYSTEM_RE = re.compile(r"^System chat: ")     # newer Paper puts this before joins, leaves, deaths and advancements
 MC_JOIN_RE = re.compile(r"^(\w{2,16}) (joined|left) the game")
 MC_ADV_RE = re.compile(r"^(\w{2,16}) has (made the advancement|completed the challenge|reached the goal) \[(.+)\]$")
 MC_DONE_RE = re.compile(r"^Done \(([\d.,]+)s\)! For help")
@@ -511,6 +512,7 @@ class Minecraft:
         if not m:
             return
         clock, level1, thread, level2, msg = m.groups()
+        msg = MC_SYSTEM_RE.sub("", msg)
         level = (level2 or level1 or "INFO").upper()
         if thread and not thread.startswith("Server thread") and not thread.startswith("Async Chat"):
             if not MC_CHAT_RE.match(msg):
