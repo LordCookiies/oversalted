@@ -1,6 +1,6 @@
 # --------------------------------------------------------------------------- the backup list with buttons, and download links
 # The list is the same for both games; each gives a BackupSource. "Download" uploads the backup to a file-sharing site
-# (Gofile; when that fails Litterbox, then temp.sh) and answers with the link. No accounts or keys are needed.
+# (Gofile; when that fails Litterbox) and answers with the link. No accounts or keys are needed.
 
 SHARE_PIECE = 1024 * 1024
 
@@ -31,7 +31,6 @@ def share_sites():
         ("Litterbox", "the link works for 3 days", 1000 ** 3,
          "https://litterbox.catbox.moe/resources/internals/api.php",
          {"reqtype": "fileupload", "time": "72h"}, "fileToUpload", str.strip),
-        ("temp.sh", "the link works for 3 days", 2 * 1000 ** 3, "https://temp.sh/upload", {}, "file", str.strip),
     ]
 
 

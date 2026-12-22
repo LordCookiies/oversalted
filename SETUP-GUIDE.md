@@ -144,7 +144,7 @@ The damaged files are never deleted. They're moved to `/opt/7dtd-discord/world-b
 
 ### Download or delete a backup
 `/7dtd backup list` and `/mc backup list` show every backup (only you see the list). Under each one:
-- **⬇ Get download link** (home server's Administrators): the bot uploads that backup to **Gofile**, a file-sharing site, and gives you the link. If Gofile doesn't work it tries Litterbox (up to 1 GB) and temp.sh (up to 2 GB); those links work for 3 days. Anyone with the link can download the world, so only share it with people you trust.
+- **⬇ Get download link** (home server's Administrators): the bot uploads that backup to **Gofile**, a file-sharing site, and gives you the link. If Gofile doesn't work it tries Litterbox (up to 1 GB); that link works for 3 days. Anyone with the link can download the world, so only share it with people you trust.
 - **🗑 Delete** (server owner): removes it from the server. The bot asks if you're sure.
 
 `.tar.gz` and `.tar.zst` files open in Windows 11 itself. A big backup can take a while; if it takes longer than 15 minutes, the bot sends you the link in a private message.
