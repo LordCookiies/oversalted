@@ -45,7 +45,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.9.1"
+BOT_VERSION = "2.10.0"
 CHANGELOG = "__CHANGELOG__"      # filled in by build.sh with the newest entries of CHANGELOG.md
 
 # --------------------------------------------------------------------------- config

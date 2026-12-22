@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.10.0
+**Minecraft catches up with 7 Days to Die**
+- **`/mc stats`** is now a full card, from the game's own statistics (also from before the bot was there): time played, mobs killed, deaths, blocks mined, diamonds, distance, advancements, nemesis, badges and a fun fact.
+- **`/mc top`** has 12 leaderboards: time, mobs, deaths, mobs per death, blocks mined, diamonds, distance, advancements, player kills, fish, chat and sessions.
+- **`/mc world`** for admins: `difficulty`, `rule` (PvP, how many players must sleep, death messages) and `save`.
+- **No cheats**: `/mc time` and `/mc weather` are gone.
+- **World backups are uploaded** to the Minecraft backup channel when they fit, like those of 7 Days to Die.
+- The Minecraft info display shows totals of the whole world, and the status line has more Minecraft facts.
+- `/help` has separate Minecraft pages, and a list of handy console commands.
+- When Minecraft refuses a command, the bot now says so instead of showing a green check mark.
+
 ## 2.9.1
 - `/bot changelog` now shows the newest update to **everyone** in the channel where you type it.
 - In other Discord servers (like a friend's), updates are posted in the **chat** channel instead of the console channel. Pick another one there with `/bot changelog channel:`.

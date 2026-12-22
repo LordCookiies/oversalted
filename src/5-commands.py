@@ -163,13 +163,18 @@ def register_help(bot, k):
 
     def mcc(*names):
         return ["%s %s" % (MC, x) for x in names]
-    MC_CMDS = mcc("status", "players", "info", "stats", "top", "server", "cmd", "announce", "kick", "ban", "unban",
-                  "whitelist add", "whitelist remove", "whitelist list", "whitelist on", "whitelist off", "op", "time",
-                  "weather", "update", "diagnose", "backup now", "backup list", "backup keep", "backup restore",
-                  "setup console", "setup chat", "setup info", "setup backups")
     if bot.mc is not None:
-        HELP_CATEGORIES.append(("mc", "⛏", "Minecraft", "Status, players, whitelist, console, backups and stats",
-                                MC_CMDS))
+        HELP_CATEGORIES.extend([
+            ("mc", "⛏", "Minecraft info & stats", "Is it up, who's on, how to join, player stats and leaderboards",
+             mcc("status", "players", "info", "stats", "top")),
+            ("mcgame", "\U0001F3AE", "Minecraft world", "Difficulty, game rules, saving, and the server console",
+             mcc("world difficulty", "world rule", "world save", "cmd")),
+            ("mcplayers", "\U0001F465", "Minecraft players", "Whitelist, kick, ban, announce and operators",
+             mcc("whitelist add", "whitelist remove", "whitelist list", "whitelist on", "whitelist off", "kick", "ban",
+                 "unban", "announce", "op")),
+            ("mcserver", "\U0001F5A5", "Minecraft server", "Start, stop, update, backups, check-up and channels",
+             mcc("server", "update", "diagnose", "backup now", "backup list", "backup keep", "backup restore",
+                 "setup console", "setup chat", "setup info", "setup backups"))])
     LC = bot.cfg.lol_command
     LOL_CMDS = ["%s %s" % (LC, x) for x in ("champion", "item", "random", "teams", "patch", "profile", "live",
                                              "rotation", "link", "leaderboard", "unlink-user")]
@@ -195,6 +200,15 @@ def register_help(bot, k):
         ("mem", "memory use, FPS, chunks and zombies"),
         ("shutdown", "save and stop the server"),
         ("help", "every console command of the game"),
+    ]
+
+    MC_CONSOLE = [
+        ("list", "who is online"),
+        ("save-all", "save the world right now"),
+        ("say hello", "message everyone in game"),
+        ("worldborder set 10000", "limit the size of the world"),
+        ("time query day", "which day it is"),
+        ("help", "every command of the game"),
     ]
 
     def help_level(path):
@@ -281,6 +295,12 @@ def register_help(bot, k):
                     "`%s`\n ↳ %s" % (c, d) for c, d in GAME_CONSOLE)))
             e.set_footer(text="Player names with spaces go in \"quotes\" · bot v%s" % BOT_VERSION)
             return e
+        if key == "mcconsole":
+            e = discord.Embed(title="\U0001F4BB Minecraft console commands", color=TEAL, description=(
+                "Type these in the Minecraft console channel, or use `/%s cmd <command>` \U0001F512.\n\n" % MC + "\n".join(
+                    "`%s`\n ↳ %s" % (c, d) for c, d in MC_CONSOLE)))
+            e.set_footer(text="No / in front needed · bot v%s" % BOT_VERSION)
+            return e
         if key == "auto":
             here = bot.gs(getattr(user, "guild", None))
 
@@ -303,7 +323,7 @@ def register_help(bot, k):
                 rows += [(here.mc_console_channel, "Minecraft console", "live Minecraft log; admins type commands here"),
                          (here.mc_chat_channel, "Minecraft chat", "talk with Minecraft players"),
                          (here.mc_info_channel, "Minecraft info", "live display: address, players, stats"),
-                         (here.mc_backup_channel, "Minecraft backups", "Minecraft backup reports")]
+                         (here.mc_backup_channel, "Minecraft backups", "Minecraft backup reports and files")]
             if not bot.can_shell(user):
                 rows = [r for r in rows if r[1] != "shell"]
             e.add_field(name="Channels", inline=False, value="\n".join(
@@ -351,6 +371,9 @@ def register_help(bot, k):
                                              description="Handy commands for /%s cmd" % N),
                         discord.SelectOption(label="Channels & automatic", value="auto", emoji="\U0001F4E1",
                                              description="What the bot posts and does by itself")]
+            if bot.mc is not None:
+                options.insert(-1, discord.SelectOption(label="Minecraft console commands", value="mcconsole",
+                                                        emoji="\U0001F4BB", description="Handy commands for /%s cmd" % MC))
             self.select = discord.ui.Select(placeholder="\U0001F4DA Pick a category…", options=options)
             self.select.callback = self.pick
             self.add_item(self.select)
@@ -363,7 +386,8 @@ def register_help(bot, k):
     @bot.tree.command(name=H, description="All commands of this bot by category, with a menu to browse them")
     @app_commands.describe(category="Jump straight to a category")
     @app_commands.choices(category=[app_commands.Choice(name=t, value=k) for k, _, t, _, _ in HELP_CATEGORIES] + [
-        app_commands.Choice(name="Game console commands", value="console"),
+        app_commands.Choice(name="Game console commands", value="console")] + ([
+        app_commands.Choice(name="Minecraft console commands", value="mcconsole")] if bot.mc is not None else []) + [
         app_commands.Choice(name="Channels & automatic", value="auto")])
     async def help_cmd(inter: discord.Interaction, category: Optional[app_commands.Choice[str]] = None):
         if not bot.is_trusted(inter.guild):

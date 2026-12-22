@@ -5,7 +5,7 @@
 #   * SSH (MC_SSH, MC_SSH_KEY)   the live log (chat, joins, deaths), start/stop/restart, backups, updates.
 #     The bot's key may only run the server's `mcctl` tool (a forced command set up on the Minecraft side):
 #       mcctl status | start | stop | restart | log [lines] | backup [tag] | backups | keep <name>
-#             restore <name> | update | properties | diag
+#             restore <name> | fetch <name> | players | update | properties | diag
 # How the Minecraft server itself is installed is not part of this bot.
 
 import json as _json
@@ -21,6 +21,9 @@ MC_STOPPING_RE = re.compile(r"^Stopping (?:the )?server")
 MC_LIST_RE = re.compile(r"There are (\d+) of a max(?: of)? (\d+) players online:?\s*(.*)", re.S)
 MC_COLOR_RE = re.compile(r"\u00a7.")
 MC_NAME_RE = re.compile(r"^\w{2,16}$")
+MC_FAILED_RE = re.compile(r"<--\[HERE\]|^(?:No (?:player|entity|targets?) (?:was|were|matched)|That player does not exist|"
+                          r"Unknown |Incorrect |Expected |Invalid |Can't |Cannot |Could not |Unable to |Nothing changed|"
+                          r".* is not a valid|.* must not be |.* cannot support)", re.I)
 MC_DEATH_WORDS = (
     "was slain", "was shot", "was killed", "drowned", " died", "blew up", "was blown up", "fell ", "fell off",
     "hit the ground", "burned", "went up in flames", "walked into", "tried to swim in lava", "was struck by lightning",
@@ -271,9 +274,35 @@ class McStats:
         return p.get("time", 0) + (time.time() - start if start else 0)
 
     def top(self, key, n=10):
-        ps = list(self.data["players"].values())
-        value = self.played if key == "time" else (lambda p: p.get(key, 0))
-        return [p for p in sorted(ps, key=value, reverse=True) if value(p)][:n]
+        ps = self.everyone()
+        return [p for p in sorted(ps, key=lambda p: -(p.get(key) or 0)) if p.get(key)][:n]
+
+    # ---- everything known about a player: the game's own statistics (`mcctl players`) + what the bot saw itself
+    def set_world(self, rows):
+        old = self.data.get("world", {})
+        for r in rows:             # the server forgets names after a while; the bot doesn't
+            r["name"] = r.get("name") or old.get(r["uuid"], {}).get("name", "")
+        self.data["world"] = {r["uuid"]: r for r in rows if r["name"]}
+        self.dirty = True
+
+    def everyone(self):
+        """[player], each: name, seen, last, time, deaths, adv, chats, joins, longest, first, and with the game's
+        statistics (world=True) also mobs, pvp, dist, mined, diamonds, fish, ..."""
+        out = {}
+        for key, p in self.data["players"].items():
+            q = dict(p)
+            q["time"] = self.played(p)
+            out[key] = q
+        for w in self.data.get("world", {}).values():
+            q = out.setdefault(w["name"].lower(), {"name": w["name"]})
+            q["last"] = max(q.get("last", 0), w.get("saved", 0))
+            q.update((k, v) for k, v in w.items() if v is not None and k != "name")
+            q["world"] = True
+            # the game saves its statistics every few minutes; the bot adds the time since then
+            start = self.sessions.get(w["name"].lower())
+            if start:
+                q["time"] += max(0, time.time() - max(start, w.get("saved", 0)))
+        return list(out.values())
 
     def save(self, force=False):
         if not (self.dirty or force):
@@ -321,6 +350,8 @@ class Minecraft:
         self._lines_at = 0.0
         self._ping_fails = 0
         self._restarts = None
+        self._world_at = 0.0
+        self.old_tool = False         # the server's mcctl is from before `players` and `fetch`
 
     # ---- ssh to the Minecraft server (only `mcctl` commands are allowed there)
     def ssh_args(self, *args):
@@ -557,6 +588,8 @@ class Minecraft:
             self.service = self.kv(out) if rc == 0 else {}
             if time.time() - self._props_at > 600:
                 await self.load_props()
+            if time.time() - self._world_at > 300:
+                await self.load_world_stats()
         self.ping = await mc_ping(self.cfg.mc_host, self.mc_port())
         players = None
         if self.ping:
@@ -622,6 +655,24 @@ class Minecraft:
             self.props = self.kv(out)
             self._props_at = time.time()
         return self.props
+
+    async def load_world_stats(self):
+        """The game's own statistics of every player."""
+        self._world_at = time.time()
+        rc, out = await self.ssh("players", timeout=60)
+        if rc != 0:
+            self.old_tool = "not allowed" in out
+            return
+        self.old_tool = False
+        rows = []
+        for line in out.splitlines():
+            try:
+                r = _json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict) and r.get("uuid"):
+                rows.append(r)
+        self.stats.set_world(rows)
 
     async def load_backups(self, max_age=30):
         if time.time() - self._backups_at < max_age:
@@ -826,11 +877,18 @@ class Minecraft:
             e.add_field(name="⏱ Up for", value=ago(time.time() - self.ready_at))
         if self.backups:
             e.add_field(name="\U0001F4BE Last backup", value="%s ago" % ago(time.time() - self.backups[0]["time"]))
+        ps = [x for x in self.stats.everyone() if x.get("world")]
+        if ps:
+            e.add_field(name="\U0001F30D This world so far", inline=False, value=(
+                "\U0001F465 **%d** players · ⏱ **%s** played · ⛏ **%s** blocks mined\n"
+                "⚔ **%s** mobs killed · \U0001F480 **%s** deaths · \U0001F48E **%s** diamond ore") % (
+                (len(ps), ago(sum(x["time"] for x in ps))) + tuple(
+                    format(sum(x.get(k, 0) for x in ps), ",") for k in ("mined", "mobs", "deaths", "diamonds"))))
         top = self.stats.top("time", 3)
         if top:
             medals = ["\U0001F947", "\U0001F948", "\U0001F949"]
             e.add_field(name="\U0001F3C6 Most time played", inline=False, value="\n".join(
-                "%s **%s** · %s" % (medals[i], esc(t["name"]), ago(self.stats.played(t))) for i, t in enumerate(top)))
+                "%s **%s** · %s" % (medals[i], esc(t["name"]), ago(t["time"])) for i, t in enumerate(top)))
         e.set_footer(text="Updates every minute · /%s status · bot v%s" % (self.cfg.mc_command, BOT_VERSION))
         e.timestamp = discord.utils.utcnow()
         return e
@@ -903,14 +961,60 @@ class Minecraft:
         info = self.kv(out)
         await self.load_backups(max_age=0)
         name, size = info.get("name", "?"), int(info.get("size", "0") or 0)
-        e = embed("\U0001F4BE Minecraft world backup", "`%s` · %s" % (name, human_size(size)), GREEN,
-                  footer=by_text or None)
-        for ch in self.channels("mc_backup_channel", "Minecraft backups"):
-            try:
-                await ch.send(embed=e)
-            except discord.HTTPException:
-                pass
+        asyncio.get_running_loop().create_task(self.publish_backup(name, size, by_text))
         return True, "`%s` · %s" % (name, human_size(size))
+
+    async def backup_parts(self, name, size, part):
+        """Yield (index, bytes): the backup file, straight from the Minecraft server."""
+        proc = await asyncio.create_subprocess_exec(
+            *self.ssh_args("fetch", name), stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+        try:
+            i = 0
+            while size > 0:
+                try:
+                    data = await asyncio.wait_for(proc.stdout.readexactly(min(part, size)), 300)
+                except asyncio.IncompleteReadError:
+                    raise RuntimeError("the backup file ended early")
+                size -= len(data)
+                i += 1
+                yield i, data
+        finally:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await proc.wait()
+
+    async def publish_backup(self, name, size, by_text=""):
+        """Report a backup in the backup channels, with the file itself when it fits."""
+        c = self.cfg
+        for ch in self.channels("mc_backup_channel", "Minecraft backups"):
+            limit = getattr(getattr(ch, "guild", None), "filesize_limit", 10 * 1024 * 1024) or 10 * 1024 * 1024
+            part = max(limit - 512 * 1024, 1024 * 1024)
+            parts = -(-size // part)
+            upload = bool(size) and c.backup_upload and not self.old_tool and parts <= c.backup_upload_max_parts
+            text = "`%s`\nSize **%s** · %d backup(s) kept on the server" % (name, human_size(size), len(self.backups))
+            if upload and parts > 1:
+                text += "\n\U0001F4E6 Uploaded in %d parts. To use it: download all parts and join them (`cat %s.part* > %s`)." % (
+                    parts, name, name)
+            elif c.backup_upload and not self.old_tool and not upload:
+                text += ("\n\U0001F4E6 Too big to upload here (%d files of %s; the limit is %d). It's kept on the server."
+                         % (parts, human_size(part), c.backup_upload_max_parts))
+            try:
+                await ch.send(embed=embed("\U0001F4BE Minecraft world backup", text, GREEN, footer=by_text or None))
+                if upload:
+                    async for i, data in self.backup_parts(name, size, part):
+                        await ch.send(file=discord.File(io.BytesIO(data), filename=name if parts == 1 else
+                                                        "%s.part%d" % (name, i)))
+            except (discord.HTTPException, OSError, RuntimeError, asyncio.TimeoutError) as ex:
+                log.warning("Minecraft backup upload failed: %s", ex)
+                try:
+                    await ch.send(embed=err_embed("Uploading the backup failed (%s). It's still kept on the server." % (
+                        ex or "too slow"), "Upload failed"))
+                except discord.HTTPException:
+                    pass
 
     # ---- diagnose
     async def diagnose(self, question=""):
@@ -940,9 +1044,22 @@ class Minecraft:
             addr = self.join_address()
             if addr:
                 out.append("⛏ Minecraft: %s" % addr)
-        top = self.stats.top("time", 1)
-        if top and self.stats.played(top[0]) > 3600:
-            out.append("⛏ Most Minecraft time: %s (%s)" % (top[0]["name"], ago(self.stats.played(top[0]))))
+        def number(v):
+            return format(int(v), ",")
+        for key, least, text, show in (
+                ("time", 3600, "⛏ Most Minecraft time: %s (%s)", ago),
+                ("mobs", 50, "⚔ Top monster hunter: %s (%s mobs)", number),
+                ("mined", 500, "⛏ Hardest worker: %s (%s blocks mined)", number),
+                ("diamonds", 5, "\U0001F48E Most diamond ore: %s (%s)", number),
+                ("dist", 10000, "\U0001F9ED Greatest explorer: %s (%s)", lambda v: "%.0f km" % (v / 1000)),
+                ("deaths", 5, "\U0001F480 Most Minecraft deaths: %s (%s)", number),
+                ("fish", 10, "\U0001F3A3 Best fisher: %s (%s fish)", number)):
+            top = self.stats.top(key, 1)
+            if top and top[0][key] >= least:
+                out.append(text % (top[0]["name"], show(top[0][key])))
+        total = sum(p.get("mined", 0) for p in self.stats.everyone())
+        if total >= 10000:
+            out.append("⛏ %s blocks mined in Minecraft so far" % number(total))
         return out
 
 
@@ -957,6 +1074,7 @@ def register_mc(bot, k):
     group = app_commands.Group(name=M, description="Manage the Minecraft server")
     setup = app_commands.Group(name="setup", description="Minecraft channels", parent=group)
     backup = app_commands.Group(name="backup", description="Minecraft world backups", parent=group)
+    world = app_commands.Group(name="world", description="Minecraft world settings", parent=group)
     whitelist = app_commands.Group(name="whitelist", description="Who may join the Minecraft server", parent=group)
     bot.tree.add_command(group)
 
@@ -983,7 +1101,9 @@ def register_mc(bot, k):
         except (ConnectionError, OSError, asyncio.TimeoutError):
             await inter.followup.send(embed=err_embed("The Minecraft console didn't answer.", "No answer"))
             return None
-        if ok_title:
+        if ok_title and MC_FAILED_RE.search(answer):
+            await inter.followup.send(embed=err_embed("Minecraft says: %s" % esc(answer.strip())[:1500], "That didn't work"))
+        elif ok_title:
             await inter.followup.send(embed=ok_embed(ok_title, esc(answer.strip())[:1500] or None, footer=by(inter)))
         else:
             await inter.followup.send(embed=embed(title, None, DARK, output=answer.strip().splitlines()[-60:] or
@@ -996,9 +1116,8 @@ def register_mc(bot, k):
 
     async def known_autocomplete(inter, current):
         cur = current.lower()
-        ps = sorted(mc.stats.data["players"].values(), key=lambda p: -p.get("last", 0))
         names = [n for n in mc.online if cur in n.lower()]
-        names += [p["name"] for p in ps if cur in p["name"].lower() and p["name"] not in names]
+        names += [p["name"] for p in sorted(mc.stats.everyone(), key=lambda p: -p.get("last", 0)) if cur in p["name"].lower() and p["name"] not in names]
         return [app_commands.Choice(name=n, value=n) for n in names[:25]]
 
     async def banned_autocomplete(inter, current):
@@ -1051,54 +1170,168 @@ def register_mc(bot, k):
         await mc.load_backups(max_age=300)
         await inter.followup.send(embed=mc.build_info_embed(), ephemeral=True)
 
-    @group.command(name="stats", description="A player's Minecraft stats: time played, deaths, advancements")
-    @app_commands.describe(player="Player name (empty = your Discord name)")
+    def nice(ident):
+        """deepslate_diamond_ore -> Deepslate diamond ore"""
+        return esc(str(ident).replace("_", " ").capitalize())
+
+    def number(v):
+        return format(int(v or 0), ",")
+
+    def km(v):
+        return "%.1f km" % (v / 1000) if v >= 1000 else "%d m" % v
+
+    def kd(p):
+        return p.get("mobs", 0) / max(p.get("deaths", 0), 1)
+
+    TOP = {   # key: (label, emoji, value of a player, shown as)
+        "time": ("Time played", "⏱", lambda p: p.get("time", 0), ago),
+        "mobs": ("Mobs killed", "⚔", lambda p: p.get("mobs", 0), number),
+        "deaths": ("Deaths", "\U0001F480", lambda p: p.get("deaths", 0), number),
+        "kd": ("Mobs per death", "⚖", kd, lambda v: "%.1f" % v),
+        "mined": ("Blocks mined", "⛏", lambda p: p.get("mined", 0), number),
+        "diamonds": ("Diamond ore mined", "\U0001F48E", lambda p: p.get("diamonds", 0), number),
+        "dist": ("Distance travelled", "\U0001F9ED", lambda p: p.get("dist", 0), km),
+        "adv": ("Advancements", "⭐", lambda p: p.get("adv", 0), number),
+        "pvp": ("Player kills", "\U0001F5E1", lambda p: p.get("pvp", 0), number),
+        "fish": ("Fish caught", "\U0001F3A3", lambda p: p.get("fish", 0), number),
+        "chats": ("Chat messages", "\U0001F4AC", lambda p: p.get("chats", 0), number),
+        "joins": ("Sessions", "\U0001F6AA", lambda p: p.get("joins", 0), number),
+    }
+    MEDALS = ["\U0001F947", "\U0001F948", "\U0001F949"]
+    TITLES = [(100, "\U0001F451 Legend of the world"), (50, "\U0001F9D9 Master builder"), (20, "⚔ Seasoned adventurer"),
+              (5, "\U0001FA93 Settler"), (1, "\U0001F331 Explorer"), (0, "\U0001F423 New spawn")]
+
+    def badges(p):
+        h, out = p.get("time", 0) / 3600, []
+        for key, steps in (
+                ("mobs", ((1000, "⚔ 1,000 mobs"), (100, "\U0001F5E1 100 mobs"))),
+                ("mined", ((50000, "⛏ Human quarry (50,000 blocks)"), (5000, "⛏ Miner (5,000 blocks)"))),
+                ("diamonds", ((100, "\U0001F48E Diamond hoarder (100 ore)"), (1, "\U0001F48E Found diamonds"))),
+                ("debris", ((1, "\U0001F525 Found ancient debris"),)),
+                ("dist", ((100000, "\U0001F9ED 100 km travelled"), (42195, "\U0001F3C5 Ran a marathon (42 km)"))),
+                ("fish", ((50, "\U0001F3A3 Fisher (50 fish)"),)),
+                ("trades", ((50, "\U0001F4B0 Trader (50 trades)"),)),
+                ("bred", ((50, "\U0001F404 Farmer (50 animals bred)"),)),
+                ("enchants", ((10, "✨ Enchanter"),)),
+                ("adv", ((50, "\U0001F3C6 50 advancements"),)),
+                ("chats", ((500, "\U0001F4AC Chatterbox"),)),
+                ("deaths", ((50, "⚰ Professional corpse (50 deaths)"),)),
+                ("longest", ((6 * 3600, "\U0001FAAB No sleep (6h session)"),))):
+            text = next((t for need, t in steps if p.get(key, 0) >= need), None)
+            if text:
+                out.append(text)
+        if h >= 5 and not p.get("deaths"):
+            out.append("\U0001F6E1 Never died")
+        if h >= 100:
+            out.append("⌛ 100 hours in")
+        elif h >= 24:
+            out.append("⌛ A full day of play")
+        return out
+
+    def fun_facts(p):
+        h, out = p.get("time", 0) / 3600, []
+        if p.get("top_mined"):
+            out.append("Favourite block to mine: **%s** (%s)." % (nice(p["top_mined"][0]), number(p["top_mined"][1])))
+        if p.get("top_killed"):
+            out.append("Favourite target: **%s** (%s killed)." % (nice(p["top_killed"][0]), number(p["top_killed"][1])))
+        if p.get("way"):
+            out.append("Mostly gets around by: **%s** (%s)." % (nice(p["way"][0]), km(p["way"][1] / 100)))
+        if p.get("deaths") and h >= 1:
+            out.append("Dies about every **%s**. Stay safe out there." % ago(p["time"] / p["deaths"]))
+        if p.get("mined", 0) >= 1000:
+            out.append("Has mined **%s chests** full of blocks." % number(max(1, p["mined"] // 1728)))
+        if p.get("jumps", 0) >= 1000:
+            out.append("Has jumped **%s** times." % number(p["jumps"]))
+        if p.get("fall", 0) >= 100:
+            out.append("Has fallen **%s** in total." % km(p["fall"]))
+        if p.get("slept"):
+            out.append("Has slept in a bed **%s** time%s." % (number(p["slept"]), "" if p["slept"] == 1 else "s"))
+        if p.get("damage", 0) >= 100:
+            out.append("Has dealt **%s hearts** of damage." % number(p["damage"]))
+        return out
+
+    @group.command(name="stats", description="A player's Minecraft stats: time, mobs, deaths, blocks mined, diamonds and more")
+    @app_commands.describe(player="Player name (empty = you, if your Discord name matches)")
     @app_commands.autocomplete(player=known_autocomplete)
+    @app_commands.checks.cooldown(2, 10, key=lambda i: i.user.id)
     async def stats(inter: discord.Interaction, player: Optional[str] = None):
-        name = (player or inter.user.display_name).strip()
-        p = mc.stats.data["players"].get(name.lower())
-        if p is None:
-            hits = [x for x in mc.stats.data["players"].values() if name.lower() in x["name"].lower()]
+        ps = mc.stats.everyone()
+        if not ps:
+            await inter.response.send_message(embed=info_embed("\U0001F4CA No stats yet",
+                                                               "Check back after someone has played."), ephemeral=True)
+            return
+        names = [player] if player else [inter.user.display_name, getattr(inter.user, "global_name", ""), inter.user.name]
+        names = [n.strip().lower() for n in names if n and n.strip()]
+        p = next((x for n in names for x in ps if x["name"].lower() == n), None)
+        if p is None and player:
+            hits = [x for x in ps if names and names[0] in x["name"].lower()]
             p = hits[0] if len(hits) == 1 else None
         if p is None:
-            await inter.response.send_message(embed=err_embed(
-                "I haven't seen **%s** on the Minecraft server yet. Pick a name from the list." % esc(name),
-                "Unknown player"), ephemeral=True)
+            recent = ", ".join("`%s`" % x["name"] for x in sorted(ps, key=lambda x: -x.get("last", 0))[:8])
+            await inter.response.send_message(embed=err_embed((
+                "I don't know a Minecraft player called **%s**." % esc(player[:40]) if player else
+                "Type a player name: `/%s stats player:` (names are suggested while you type)." % M) +
+                "\nRecent players: %s" % recent, "Who?"), ephemeral=True)
             return
-        played = mc.stats.played(p)
-        e = discord.Embed(title="⛏ %s" % p["name"], color=GREEN if p["name"] in mc.online else BLURPLE,
-                          description="\U0001F7E2 Online now" if p["name"] in mc.online else
-                          "Last seen %s ago" % ago(time.time() - p.get("last", time.time())))
-        e.add_field(name="⏱ Time played", value=ago(played))
-        e.add_field(name="\U0001F6AA Sessions", value=str(p.get("joins", 0)))
-        e.add_field(name="\U0001F480 Deaths", value=str(p.get("deaths", 0)))
-        e.add_field(name="⭐ Advancements", value=str(p.get("adv", 0)))
-        e.add_field(name="\U0001F4AC Chat messages", value=str(p.get("chats", 0)))
-        if p.get("longest"):
-            e.add_field(name="\U0001FAAB Longest session", value=ago(p["longest"]))
-        if p.get("killed_by"):
-            who, n = max(p["killed_by"].items(), key=lambda kv: kv[1])
-            e.add_field(name="\U0001F608 Nemesis", value="%s (%d×)" % (esc(who), n))
-        if p.get("first"):
-            e.set_footer(text="First seen %s ago · counting since the bot joined" % ago(time.time() - p["first"]))
+
+        def rank(key):
+            value = TOP[key][2]
+            return "#%d of %d" % (1 + sum(1 for x in ps if value(x) > value(p)), len(ps))
+        online = p["name"] in mc.online
+        title = next(t for need, t in TITLES if p.get("time", 0) / 3600 >= need)
+        e = discord.Embed(title="\U0001F4CA %s" % esc(p["name"]), color=GREEN if online else BLURPLE,
+                          description="**%s**\n%s" % (title, "\U0001F7E2 Online now" if online else
+                                                      "Last seen %s ago" % ago(time.time() - p.get("last", time.time()))))
+        e.add_field(name="⏱ Time played", value="**%s**\n%s" % (ago(p.get("time", 0)), rank("time")))
+        if p.get("world"):
+            e.add_field(name="⚔ Mobs killed", value="**%s**\n%s" % (number(p["mobs"]), rank("mobs")))
+        e.add_field(name="\U0001F480 Deaths", value="**%s**%s" % (number(p.get("deaths")), (
+            "\n%.1f mobs per death" % kd(p)) if p.get("world") else ""))
+        if p.get("world"):
+            e.add_field(name="⛏ Blocks mined", value="**%s**\n%s" % (number(p["mined"]), rank("mined")))
+            e.add_field(name="\U0001F48E Diamond ore", value="**%s**%s" % (number(p["diamonds"]), (
+                "\n%s ancient debris" % number(p["debris"])) if p.get("debris") else ""))
+            e.add_field(name="\U0001F9ED Travelled", value="**%s**\n%s" % (km(p["dist"]), rank("dist")))
+        e.add_field(name="⭐ Advancements", value="**%s**" % number(p.get("adv")))
+        if p.get("pvp"):
+            e.add_field(name="\U0001F5E1 Player kills", value="**%s**" % number(p["pvp"]))
+        if p.get("joins"):
+            e.add_field(name="\U0001F6AA Sessions", value="**%s**%s" % (number(p["joins"]), (
+                "\nlongest %s" % ago(p["longest"])) if p.get("longest") else ""))
+        if p.get("chats"):
+            e.add_field(name="\U0001F4AC Chat", value="**%s** messages" % number(p["chats"]))
+        life = [text % number(p[k]) for k, text in (("fish", "\U0001F3A3 %s fish"), ("bred", "\U0001F404 %s animals bred"),
+                                                    ("trades", "\U0001F4B0 %s trades"), ("enchants", "✨ %s enchantments"))
+                if p.get(k)]
+        if life:
+            e.add_field(name="\U0001F33E Life", value=" · ".join(life), inline=False)
+        foe = p.get("top_killer") or max((p.get("killed_by") or {}).items(), key=lambda kv: kv[1], default=None)
+        if foe:
+            e.add_field(name="\U0001F608 Nemesis", value="**%s** (%s×)" % (nice(foe[0]), number(foe[1])), inline=False)
+        b = badges(p)
+        if b:
+            e.add_field(name="\U0001F3C5 Badges", value="\n".join(b)[:1024], inline=False)
+        facts = fun_facts(p)
+        if facts:
+            e.add_field(name="\U0001F3B2 Fun fact", value=random.choice(facts), inline=False)
+        e.set_footer(text="From the game itself, updated every few minutes · /%s top for leaderboards" % M if p.get("world") else
+                     "Counting since the bot joined · /%s top for leaderboards" % M)
         e.set_thumbnail(url="https://mc-heads.net/avatar/%s/64" % p["name"])
         await inter.response.send_message(embed=e)
 
-    TOP = {"time": ("Time played", "⏱"), "deaths": ("Deaths", "\U0001F480"), "adv": ("Advancements", "⭐"),
-           "chats": ("Chat messages", "\U0001F4AC"), "joins": ("Sessions", "\U0001F6AA")}
-
-    @group.command(name="top", description="Minecraft leaderboards: time played, deaths, advancements, chat")
+    @group.command(name="top", description="Minecraft leaderboards: time played, mobs, blocks mined, diamonds and more")
+    @app_commands.describe(what="What to rank by (default: time played)")
     @app_commands.choices(what=[app_commands.Choice(name=v[0], value=k) for k, v in TOP.items()])
+    @app_commands.checks.cooldown(2, 10, key=lambda i: i.user.id)
     async def top(inter: discord.Interaction, what: Optional[app_commands.Choice[str]] = None):
-        key = what.value if what else "time"
-        title, icon = TOP[key]
-        rows = mc.stats.top(key, 10)
-        medals = ["\U0001F947", "\U0001F948", "\U0001F949"]
-        lines = ["%s **%s** · %s" % (medals[i] if i < 3 else "`%2d.`" % (i + 1), esc(p["name"]),
-                                    ago(mc.stats.played(p)) if key == "time" else p.get(key, 0))
-                 for i, p in enumerate(rows)]
-        await inter.response.send_message(embed=info_embed("%s Minecraft · %s" % (icon, title),
-                                                           "\n".join(lines) or "No stats yet."))
+        label, icon, value, show = TOP[what.value if what else "time"]
+        ps = mc.stats.everyone()
+        rows = sorted((p for p in ps if value(p)), key=value, reverse=True)[:10]
+        lines = ["%s **%s** · %s%s" % (MEDALS[i] if i < 3 else "`%2d.`" % (i + 1), esc(p["name"]), show(value(p)),
+                                      " \U0001F7E2" if p["name"] in mc.online else "") for i, p in enumerate(rows)]
+        e = info_embed("%s Minecraft · %s" % (icon, label), "\n".join(lines) or "Nobody on this list yet.")
+        e.set_footer(text="%d players · /%s stats <player> for details" % (len(ps), M))
+        await inter.response.send_message(embed=e)
 
     # ---------------- control
     @group.command(name="server", description="Start, stop or restart the Minecraft server (admin)")
@@ -1269,21 +1502,53 @@ def register_mc(bot, k):
             return await name_error(inter, player)
         await run(inter, "%s %s" % ("deop" if remove else "op", player), "", "Operator")
 
-    @group.command(name="time", description="Skip to day or night in Minecraft (admin)")
-    @app_commands.choices(to=[app_commands.Choice(name=n, value=n) for n in ("day", "noon", "night", "midnight")])
-    async def mc_time(inter: discord.Interaction, to: app_commands.Choice[str]):
-        if not await require_admin(inter):
-            return
-        await inter.response.defer()
-        await run(inter, "time set %s" % to.value, "", "Time set to %s" % to.value)
+    # ---------------- world settings (no cheats here on purpose: no give, tp, gamemode, time, ...)
+    RULES = {   # name since 1.21.11: (what it does, name before that)
+        "pvp": ("Players can hurt each other", "pvp"),
+        "players_sleeping_percentage": ("Percentage that must sleep to skip the night", "playersSleepingPercentage"),
+        "show_death_messages": ("Deaths are shown in chat", "showDeathMessages"),
+    }
 
-    @group.command(name="weather", description="Change the Minecraft weather (admin)")
-    @app_commands.choices(to=[app_commands.Choice(name=n, value=n) for n in ("clear", "rain", "thunder")])
-    async def weather(inter: discord.Interaction, to: app_commands.Choice[str]):
+    async def admin_run(inter, names, cmd, ok_title):
+        """The start every command below shares: rights, names, then run it."""
         if not await require_admin(inter):
             return
         await inter.response.defer()
-        await run(inter, "weather %s" % to.value, "", "Weather: %s" % to.value)
+        for n in names:
+            if bad_name(n):
+                return await name_error(inter, n)
+        await run(inter, cmd, "", ok_title)
+
+    @world.command(name="difficulty", description="Peaceful, easy, normal or hard (admin)")
+    @app_commands.choices(to=[app_commands.Choice(name=n, value=n) for n in ("peaceful", "easy", "normal", "hard")])
+    async def difficulty(inter: discord.Interaction, to: app_commands.Choice[str]):
+        await admin_run(inter, [], "difficulty %s" % to.value, "Difficulty: %s" % to.value)
+        mc._props_at = 0
+
+    @world.command(name="rule", description="See or change a game rule, like how many players must sleep (admin)")
+    @app_commands.describe(value="true, false or a number (empty = show what it is now)")
+    @app_commands.choices(rule=[app_commands.Choice(name="%s: %s" % (k, v[0]), value=k) for k, v in RULES.items()])
+    async def rule(inter: discord.Interaction, rule: app_commands.Choice[str], value: Optional[str] = None):
+        value = (value or "").strip().lower()
+        value = {"on": "true", "yes": "true", "off": "false", "no": "false"}.get(value, value)
+        if value and not re.match(r"^(true|false|\d{1,5})$", value):
+            await inter.response.send_message(embed=err_embed("Use `true`, `false` or a number."), ephemeral=True)
+            return
+        if not await require_admin(inter):
+            return
+        await inter.response.defer()
+        name = rule.value
+        if mc.reachable():
+            try:            # older versions have other names for the rules
+                if MC_FAILED_RE.search(await mc.command("gamerule %s" % name)):
+                    name = RULES[name][1]
+            except (ConnectionError, PermissionError, OSError, asyncio.TimeoutError):
+                pass        # run() says what's wrong
+        await run(inter, ("gamerule %s %s" % (name, value)).strip(), "", RULES[rule.value][0])
+
+    @world.command(name="save", description="Save the world to disk right now (admin)")
+    async def world_save(inter: discord.Interaction):
+        await admin_run(inter, [], "save-all", "World saved")
 
     @group.command(name="update", description="Update Minecraft to the newest version (admin)")
     async def update(inter: discord.Interaction):
@@ -1417,7 +1682,7 @@ def register_mc(bot, k):
         if await require(inter, bot.is_setup_admin, "Administrator permission"):
             await set_channel(inter, "MC_CHAT_CHANNEL_ID", "mc_chat_channel", channel, "Minecraft chat")
 
-    @setup.command(name="backups", description="Channel where Minecraft backups are reported (empty = off)")
+    @setup.command(name="backups", description="Channel where Minecraft backups are posted (empty = off)")
     async def setup_backups(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None):
         if not await require(inter, bot.is_setup_admin, "Administrator permission"):
             return
@@ -1426,7 +1691,8 @@ def register_mc(bot, k):
         here.save("MC_BACKUP_CHANNEL_ID", channel.id if channel else "")
         if channel:
             await inter.response.send_message(embed=ok_embed("Minecraft backup channel set", (
-                "Backup reports are posted in %s. The backups stay on the Minecraft server (every %gh).%s") % (
+                "Backups are posted in %s (every %gh, when someone played), with the file when it fits. "
+                "They are always kept on the Minecraft server too.%s") % (
                 channel.mention, bot.cfg.mc_backup_hours, missing_perms(channel))))
         else:
             await inter.response.send_message(embed=ok_embed("Minecraft backup channel turned off"))
