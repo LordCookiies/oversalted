@@ -9,6 +9,7 @@ CLI_HELP = """Usage: 7dtd <command>
   backups    list the world backups
   restore    put a backup back:  7dtd restore <backup name|newest>  (only the damaged map parts)
              add --whole-world to put the whole world back, --reset-ok, --yes
+  link       (in the bot's own container) check the connection to the game's container and to Proxmox
   diagnose   check the server; with ANTHROPIC_API_KEY set, Claude explains what's wrong
 """
 
@@ -32,8 +33,56 @@ async def cli_watch(cfg):
     return watch, pump
 
 
+async def cli_link(cfg):
+    """Can the bot, from its own container, reach the game's container, the console and Proxmox?"""
+    global GAME
+    if not cfg.game_host:
+        print("The game runs on this machine, so there is no link to check.")
+        return 0
+    GAME = RemoteGame(cfg)
+    task = asyncio.get_running_loop().create_task(GAME.run())
+    ok = await GAME.wait_ready(25)
+    if not ok:
+        print("GAME     not reachable: %s" % (GAME.error or "no answer"))
+    else:
+        running = GAME.running
+        print("GAME     linked (helper v%s), server %s, %d world backup(s), world: %s" % (
+            GAME.version, "running" if running else "not running", len(list_backups(cfg)), find_save_dir(cfg) or "not found"))
+        if running:
+            up = asyncio.Event()
+
+            async def state(connected, reason):
+                if connected:
+                    up.set()
+            t = TelnetClient("127.0.0.1", cfg.game_tunnel_port, cfg.telnet_password, lambda line: None, state)
+            t.tunnel = True
+            t2 = asyncio.get_running_loop().create_task(t.run())
+            try:
+                await asyncio.wait_for(up.wait(), 15)
+                print("CONSOLE  connected")
+            except asyncio.TimeoutError:
+                print("CONSOLE  no answer (normal while the game is still loading)")
+            t2.cancel()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    power = Power.make(cfg)
+    if power is None:
+        print("PROXMOX  not set up: the bot can't switch containers on or off")
+    else:
+        for which, i in power.ids.items():
+            state = await power.refresh(which)
+            print("PROXMOX  container %d: %s" % (i, state or "can't read it (%s)" % power.error))
+    return 0 if ok else 1
+
+
 async def cli_main(cfg, cmd, flags):
     N = cfg.command_name
+    if cmd == "link":
+        return await cli_link(cfg)
+    if cfg.game_host and cmd not in ("help", "--help", "-h"):
+        print("The game runs in another container%s. Run this there, or use /%s in Discord." % (
+            " (%d)" % cfg.game_ct if cfg.game_ct else "", N))
+        return 1
     if cmd == "scan":
         watch, _ = await cli_watch(cfg)
         save = find_save_dir(cfg, watch.region_errors[0] if watch.region_errors else None)
@@ -160,6 +209,9 @@ async def cli_main(cfg, cmd, flags):
 
 
 async def amain(cfg):
+    global GAME
+    if cfg.game_host:
+        GAME = RemoteGame(cfg)
     bot = Bridge(cfg)
     async with bot:
         await bot.start(cfg.token)
@@ -170,6 +222,9 @@ def main():
     logging.getLogger("discord").setLevel(logging.WARNING)
     args = sys.argv[1:]
     cli = None
+    agent = bool(args) and args[0] == "--agent"
+    if agent:
+        args = args[1:]
     if args and args[0] == "--cli":
         cli = args[1] if len(args) > 1 else "help"
         args = args[2:]
@@ -177,6 +232,9 @@ def main():
     paths = [a for a in args if a.endswith(".env")]
     path = paths[0] if paths else os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.env")
     cfg = Config(path)
+    if agent:
+        logging.getLogger().setLevel(logging.ERROR)
+        raise SystemExit(asyncio.run(Agent(cfg).run()))
     if cli:
         logging.getLogger().setLevel(logging.WARNING)
         raise SystemExit(asyncio.run(cli_main(cfg, cli, flags)))

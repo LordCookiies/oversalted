@@ -266,6 +266,8 @@ async def stream_process(args, on_line=None, timeout=3600, keep=60):
 
 async def latest_build(cfg, branch):
     """Newest build id Steam offers for this branch (None if unknown)."""
+    if GAME:
+        return await GAME.call("latest_build", branch=branch)
     args = as_game_user(cfg, [cfg.steamcmd, "+login", "anonymous", "+app_info_update", "1",
                               "+app_info_print", APP_ID, "+quit"])
     _, lines = await stream_process(args, timeout=300, keep=100000)
@@ -275,6 +277,73 @@ async def latest_build(cfg, branch):
         return None
     m = re.search(r'"%s"\s*\{[^{}]*?"buildid"\s+"(\d+)"' % re.escape(branch), text[i:])
     return m.group(1) if m else None
+
+
+async def game_manifest(cfg):
+    """-> (installed build id or None, installed branch), wherever the game is"""
+    return tuple(await GAME.call("manifest")) if GAME else read_manifest(cfg.server_dir)
+
+
+async def steam_update(cfg, branch, force, on_line):
+    """Let SteamCMD install the newest build. on_line gets its output. -> (exit code, last lines)"""
+    if GAME:
+        async def progress(line):
+            on_line(line)
+        return tuple(await GAME.call("steam", progress=progress, branch=branch, force=force))
+    args = [cfg.steamcmd, "+force_install_dir", cfg.server_dir, "+login", "anonymous", "+app_update", APP_ID]
+    if branch and branch != "public":
+        args += ["-beta", branch]
+    if force:
+        args.append("validate")
+    args.append("+quit")
+    return await stream_process(as_game_user(cfg, args), on_line, timeout=3600)
+
+
+def config_backup_folder(cfg):
+    return os.path.join(os.path.dirname(os.path.abspath(cfg.path)), "backups")
+
+
+def backup_server_config(cfg):
+    path = cfg.server_config_file
+    if not path or not os.path.isfile(path):
+        return None
+    folder = config_backup_folder(cfg)
+    os.makedirs(folder, exist_ok=True)
+    dst = os.path.join(folder, "%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), os.path.basename(path)))
+    shutil.copy2(path, dst)
+    for old in sorted(os.listdir(folder))[:-15]:  # keep the last 15
+        try:
+            os.remove(os.path.join(folder, old))
+        except OSError:
+            pass
+    return dst
+
+
+def restore_server_config(cfg, backup):
+    """Steam may replace serverconfig.xml with the default one: put the user's version back."""
+    path = cfg.server_config_file
+    if not backup:
+        return False
+    try:
+        with open(backup, "rb") as a:
+            mine = a.read()
+        try:
+            with open(path, "rb") as b:
+                if b.read() == mine:
+                    return False
+        except OSError:
+            pass
+        with open(path, "wb") as b:
+            b.write(mine)
+        try:
+            pw = pwd.getpwnam(cfg.game_user)
+            os.chown(path, pw.pw_uid, pw.pw_gid)
+        except (KeyError, OSError):
+            pass
+        return True
+    except OSError:
+        log.exception("Could not restore %s", path)
+        return False
 
 
 def progress_bar(pct, width=18):
@@ -366,7 +435,7 @@ class ShellSession:
             cwd=home, env=env, start_new_session=True,
         )
         asyncio.get_running_loop().create_task(self._read(self.proc))
-        self._on_text("[new shell: user %s, folder %s]\n" % (getpass.getuser(), home))
+        self._on_text("[new shell on %s: user %s, folder %s]\n" % (os.uname().nodename, getpass.getuser(), home))
 
     async def _read(self, proc):
         while True:
@@ -464,6 +533,10 @@ class Bridge(discord.Client):
         intents.message_content = True
         super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
         self.cfg = cfg
+        self.power = Power.make(cfg)          # switches the game containers on/off through Proxmox, or None
+        if GAME:                              # the game runs in another container: its console comes through SSH
+            cfg.telnet_host, cfg.telnet_port = "127.0.0.1", cfg.game_tunnel_port
+            GAME.power, GAME.on_watch, GAME.on_event = self.power, self.on_game_watch, self.on_watch_event
         self.tree = app_commands.CommandTree(self)
         self.tree.on_error = self.on_command_error
         self.tree.interaction_check = self.check_guild
@@ -472,6 +545,9 @@ class Bridge(discord.Client):
         self.telnet = TelnetClient(
             cfg.telnet_host, cfg.telnet_port, cfg.telnet_password, self.on_game_line, self.on_telnet_state
         )
+        if GAME:
+            self.telnet.tunnel = True
+            self.telnet.gate = lambda: GAME.running
         self.shell = ShellSession(self.on_shell_text)
         self.exclude = re.compile(cfg.console_exclude) if cfg.console_exclude else None
         self.console_lines = collections.deque()
@@ -507,6 +583,10 @@ class Bridge(discord.Client):
     # ---- lifecycle
     async def setup_hook(self):
         register_commands(self)
+        if self.power is not None:
+            self.loop.create_task(self.power.run())
+        if GAME:
+            self.loop.create_task(GAME.run())
         self.loop.create_task(self.telnet.run())
         self.loop.create_task(self.flusher())
         self.loop.create_task(self.status_loop())
@@ -917,6 +997,12 @@ class Bridge(discord.Client):
         "updating": ("\u2B07 Updating the game…", "idle"),
     }
 
+    def taking_a_break(self):
+        """7 Days to Die is off on purpose (its container is off), or off while people play Minecraft:
+        then its status isn't the bot's status."""
+        state = self.server_state()
+        return state == "off" or (state == "offline" and self.mc is not None and self.mc.state == "ready")
+
     async def status_loop(self):
         await self.wait_until_ready()
         await asyncio.sleep(20)          # let the first stats poll finish
@@ -931,6 +1017,7 @@ class Bridge(discord.Client):
         """Short plain-text facts and stats for the status line (max 128 characters each)."""
         props = xml_props(find_server_config(self.cfg))
         out = []
+        resting = self.taking_a_break()
         total, _ = parse_players(self._lp_cache) if self._lp_cache else (0, [])
         if total:
             out.append("\U0001F465 %d/%s survivors online right now" % (total, props.get("ServerMaxPlayerCount", "?")))
@@ -940,7 +1027,7 @@ class Bridge(discord.Client):
             left = (freq - day % freq) % freq
             out.append("\U0001F315 Blood moon TONIGHT · day %d" % day if left == 0 else
                        "\U0001F4C5 Day %d · blood moon in %d day%s" % (day, left, "" if left == 1 else "s"))
-        if self.cfg.server_address:
+        if self.cfg.server_address and not resting:
             out.append("\U0001F310 Join us: %s" % self.cfg.server_address)
         if self.watch.ready_at and self.server_state() == "ready":
             up = time.time() - self.watch.ready_at
@@ -956,7 +1043,7 @@ class Bridge(discord.Client):
         deaths = sum(p.get("deaths", 0) for p in players)
         if deaths:
             out.append("\u26B0 %s deaths on this server. Respect the dead." % format(deaths, ","))
-        for f in server_facts(props, self.stats):
+        for f in server_facts(props, self.stats) if not resting else ():
             out.append(re.sub(r"\*\*|\\", "", f))
         if self.mc is not None:
             out.extend(self.mc.status_facts())
@@ -979,7 +1066,7 @@ class Bridge(discord.Client):
                 self._status_shown = None
                 await self.change_presence(status=discord.Status.online, activity=None)
             return
-        state = self.server_state()
+        state = "ready" if self.taking_a_break() else self.server_state()
         if state == "ready":
             if (self._status_state != "ready" or not self._status_text
                     or time.time() - self._status_at >= self.cfg.status_minutes * 60):
@@ -999,7 +1086,7 @@ class Bridge(discord.Client):
 
     async def check_for_update(self):
         """-> (installed, latest, branch); latest None = couldn't ask Steam"""
-        installed, branch = read_manifest(self.cfg.server_dir)
+        installed, branch = await game_manifest(self.cfg)
         branch = self.cfg.steam_branch or branch
         async with self.steam_lock:
             latest = await latest_build(self.cfg, branch)
@@ -1010,7 +1097,8 @@ class Bridge(discord.Client):
         await asyncio.sleep(180)
         while not self.is_closed():
             hours = self.cfg.update_check_hours
-            if hours > 0 and self.cfg.steamcmd and self.cfg.server_dir and not self.updating:
+            if hours > 0 and self.cfg.steamcmd and self.cfg.server_dir and not self.updating \
+                    and not (GAME and not GAME.connected):
                 try:
                     installed, latest, branch = await self.check_for_update()
                     if latest and installed and int(latest) > int(installed) and latest != self._notified_build:
@@ -1109,7 +1197,7 @@ class Bridge(discord.Client):
             except Exception:
                 pass
         if self.cfg.stop_cmd:
-            await run_shell(self.cfg.stop_cmd)
+            await game_shell(self.cfg, "stop")
         elif self.telnet.connected:
             try:
                 await self.telnet.send("shutdown")
@@ -1133,47 +1221,6 @@ class Bridge(discord.Client):
         finally:
             self.world_lock.release()
 
-    def backup_server_config(self):
-        path = self.cfg.server_config_file
-        if not path or not os.path.isfile(path):
-            return None
-        folder = os.path.join(os.path.dirname(os.path.abspath(self.cfg.path)), "backups")
-        os.makedirs(folder, exist_ok=True)
-        dst = os.path.join(folder, "%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), os.path.basename(path)))
-        shutil.copy2(path, dst)
-        for old in sorted(os.listdir(folder))[:-15]:  # keep the last 15
-            try:
-                os.remove(os.path.join(folder, old))
-            except OSError:
-                pass
-        return dst
-
-    def restore_server_config(self, backup):
-        """Steam may replace serverconfig.xml with the default one: put the user's version back."""
-        path = self.cfg.server_config_file
-        if not backup:
-            return False
-        try:
-            with open(backup, "rb") as a:
-                mine = a.read()
-            try:
-                with open(path, "rb") as b:
-                    if b.read() == mine:
-                        return False
-            except OSError:
-                pass
-            with open(path, "wb") as b:
-                b.write(mine)
-            try:
-                pw = pwd.getpwnam(self.cfg.game_user)
-                os.chown(path, pw.pw_uid, pw.pw_gid)
-            except (KeyError, OSError):
-                pass
-            return True
-        except OSError:
-            log.exception("Could not restore %s", path)
-            return False
-
     async def run_update(self, report, warning=60, force=False, by_text=""):
         """The whole update. `report(embed)` shows progress (edits one Discord message)."""
         c = self.cfg
@@ -1187,11 +1234,11 @@ class Bridge(discord.Client):
                 if err:
                     return embed("⚠️ Update cancelled", err, RED, footer=by_text)
             await report(embed("⬇ Updating…", "Running `%s`" % c.update_cmd, YELLOW))
-            rc, out = await run_shell(c.update_cmd, timeout=3600)
+            rc, out = await game_shell(c, "update", timeout=3600)
             lines = out.splitlines()[-15:]
             started = None
             if was_running and c.start_cmd and not self.telnet.connected:
-                await run_shell(c.start_cmd)
+                await game_shell(c, "start")
                 started = "The server is starting again (1-3 minutes)."
             return embed("✅ Update finished" if rc == 0 else "⚠️ Update failed",
                          started, GREEN if rc == 0 else RED, output=lines, footer=by_text)
@@ -1207,15 +1254,8 @@ class Bridge(discord.Client):
             if err:
                 return embed("⚠️ Update cancelled", err, RED, footer=by_text)
 
-        backup = self.backup_server_config()
+        backup = await GAME.call("config_backup") if GAME else backup_server_config(c)
         await self.backup_before_update(report)
-        args = [c.steamcmd, "+force_install_dir", c.server_dir, "+login", "anonymous", "+app_update", APP_ID]
-        if branch and branch != "public":
-            args += ["-beta", branch]
-        if force:
-            args.append("validate")
-        args.append("+quit")
-
         state = {"last": 0.0}
         loop = asyncio.get_running_loop()
 
@@ -1234,10 +1274,11 @@ class Bridge(discord.Client):
 
         await report(embed("⬇ Downloading update…", "Starting SteamCMD (the first run can take a minute)…", BLURPLE))
         async with self.steam_lock:
-            rc, lines = await stream_process(as_game_user(c, args), on_line, timeout=3600)
+            rc, lines = await steam_update(c, branch, force, on_line)
         ok = any("Success! App '%s'" % APP_ID in l for l in lines)
-        restored = self.restore_server_config(backup)
-        new_build, _ = read_manifest(c.server_dir)
+        restored = await GAME.call("config_restore", name=os.path.basename(backup or "-")) if GAME \
+            else restore_server_config(c, backup)
+        new_build, _ = await game_manifest(c)
         if not ok:
             hint = ""
             joined = " ".join(lines).lower()
@@ -1246,7 +1287,7 @@ class Bridge(discord.Client):
             elif "0x6" in joined or "timeout" in joined or "network" in joined:
                 hint = "\n\U0001F4A1 Looks like a network problem. Try again in a few minutes."
             if was_running and c.start_cmd:
-                await run_shell(c.start_cmd)
+                await game_shell(c, "start")
                 hint += "\nStarted the server again on the old version."
             return embed("⚠️ Update failed", "SteamCMD didn't finish the update.%s" % hint, RED,
                          output=lines[-12:], footer=by_text)
@@ -1258,7 +1299,7 @@ class Bridge(discord.Client):
             details += "\n\U0001F4BE Config backup: `%s`" % backup
         if was_running:
             if c.start_cmd:
-                await run_shell(c.start_cmd)
+                await game_shell(c, "start")
                 details += "\n\n▶ The server is starting again. It needs 1-3 minutes; the console channel says when it's online."
             else:
                 details += "\n\n⚠️ Start the server yourself (starting from Discord isn't set up)."
@@ -1407,7 +1448,21 @@ class Bridge(discord.Client):
         self._version_at = 0.0
 
     def watch_active(self):
-        return self.gamelog.path is not None
+        return GAME.watching if GAME else self.gamelog.path is not None
+
+    def on_game_watch(self, data):
+        """The helper next to the game follows the log: take over what it knows (first message = after connecting)."""
+        w = self.watch
+        if data.get("started_at") != w.started_at:
+            w.slow_warned = False
+        for k in WATCH_FIELDS:
+            if k in data:
+                setattr(w, k, data[k])
+        if w.state == "stuck":           # also when it got stuck while we weren't looking; reported only once
+            self.on_watch_event("stuck", {"why": "region", "files": list(w.region_errors)} if w.region_errors
+                                else {"why": "kicks"}, True)
+        elif w.state == "offline":
+            asyncio.get_running_loop().create_task(self.refresh_info())
 
     def ctl(self):
         return GameControl(self.cfg, self.telnet)
@@ -1417,6 +1472,8 @@ class Bridge(discord.Client):
             return "repairing"
         if self.updating:
             return "updating"
+        if GAME and not GAME.connected:
+            return "ready" if self.telnet.connected else "off" if GAME.off else "offline"
         if self.watch_active() and self.watch.state != "unknown":
             return self.watch.state
         return "ready" if self.telnet.connected else "offline"
@@ -1433,6 +1490,8 @@ class Bridge(discord.Client):
         return first
 
     async def log_loop(self):
+        if GAME:
+            return                       # the helper next to the game follows the log
         await self.wait_until_ready()
         loop = asyncio.get_running_loop()
         started = time.time() - 5
@@ -1484,7 +1543,7 @@ class Bridge(discord.Client):
                                     "while a new world is being generated. Otherwise try `/%s diagnose`." % (
                                         info["minutes"], N), YELLOW))
         elif kind == "stuck":
-            key = (self.watch.runs, tuple(info.get("files", ())))
+            key = (self.watch.started_at, tuple(info.get("files", ())))
             if self._stuck_alerted == key or self.repairing:
                 return
             self._stuck_alerted = key
@@ -1530,7 +1589,14 @@ class Bridge(discord.Client):
         try:
             async def pump():
                 await asyncio.sleep(0)      # log_loop feeds the watch
-            rep = await repair_world(self.cfg, self.ctl(), self.watch, pump, progress, allow_reset, only_restorable)
+            if GAME:
+                rep = await GAME.call("repair", progress=progress, allow_reset=allow_reset,
+                                      only_restorable=only_restorable)
+            else:
+                rep = await repair_world(self.cfg, self.ctl(), self.watch, pump, progress, allow_reset,
+                                         only_restorable)
+        except GameUnreachable as ex:
+            rep = {"error": str(ex)}
         except Exception as ex:
             log.exception("Repair failed")
             rep = {"error": "Something went wrong: `%s`" % ex}
@@ -1552,8 +1618,12 @@ class Bridge(discord.Client):
         try:
             async def pump():
                 await asyncio.sleep(0)
-            rep = await restore_world(self.cfg, self.ctl(), self.watch, pump, progress, backup,
-                                      only_damaged=only_damaged, allow_reset=allow_reset)
+            if GAME:
+                rep = await GAME.call("restore", progress=progress, name=backup["name"], only_damaged=only_damaged,
+                                      allow_reset=allow_reset)
+            else:
+                rep = await restore_world(self.cfg, self.ctl(), self.watch, pump, progress, backup,
+                                          only_damaged=only_damaged, allow_reset=allow_reset)
             title, text, colour = restore_summary(rep, self.cfg.command_name)
             return embed(title, text[:EMBED_TEXT_LIMIT], colour, footer=by_text or None)
         except Exception as ex:
@@ -1565,6 +1635,8 @@ class Bridge(discord.Client):
             await self.refresh_info()
 
     async def run_backup(self, tag="", by_text=""):
+        if GAME and not GAME.connected:
+            raise GameUnreachable(GAME.why())
         save = find_save_dir(self.cfg)
         if not save:
             raise RuntimeError("Couldn't find the world's save folder. Set SAVE_DIR= in config.env.")
@@ -1612,10 +1684,10 @@ class Bridge(discord.Client):
             await ch.send(embed=embed("\U0001F4BE World backup", "`%s`\n%s" % (b["name"], text), TEAL,
                                       footer=by_text or "automatic backup"))
             if upload:
-                for i, data in split_file(b["path"], part):
+                async for i, data in backup_chunks(b, part):
                     fname = b["name"] if parts == 1 else "%s.part%d" % (b["name"], i)
                     await ch.send(file=discord.File(io.BytesIO(data), filename=fname))
-        except discord.HTTPException as ex:
+        except (discord.HTTPException, OSError, RuntimeError) as ex:
             log.warning("Backup upload failed: %s", ex)
             try:
                 await ch.send(embed=err_embed("Uploading the backup failed (%s). It's still kept on the server." % ex,
@@ -1628,6 +1700,9 @@ class Bridge(discord.Client):
         await asyncio.sleep(60)
         while not self.is_closed():
             try:
+                if GAME and not GAME.connected:      # switched off or unreachable: nothing to check
+                    await asyncio.sleep(30)
+                    continue
                 if self.watch_active() and self.watch.state in ("starting", "ready", "stuck") \
                         and not game_process_running():
                     self.watch.state = "offline"
@@ -1639,18 +1714,21 @@ class Bridge(discord.Client):
             await asyncio.sleep(60)
 
     async def check_disk(self):
-        path = find_save_dir(self.cfg) or self.cfg.server_dir or "/"
         try:
-            du = shutil.disk_usage(path)
-        except OSError:
+            if GAME:
+                total, free = GAME.last_snap["disk"]
+            else:
+                du = shutil.disk_usage(find_save_dir(self.cfg) or self.cfg.server_dir or "/")
+                total, free = du.total, du.free
+        except (OSError, KeyError, TypeError):
             return
-        used = 100.0 * (du.total - du.free) / du.total
+        used = 100.0 * (total - free) / total
         if used >= self.cfg.disk_warn_percent and time.time() - self._disk_warned_at > 12 * 3600:
             self._disk_warned_at = time.time()
             await self.post_console(embed("\U0001F4BD Disk almost full", (
                 "The game's disk is **%.0f%%** full (%s free).\nA full disk can damage the world while it saves. "
                 "Make the container's disk bigger: Proxmox → the container → Resources → Root Disk → Volume Action → "
-                "Resize.") % (used, human_size(du.free)), ORANGE))
+                "Resize.") % (used, human_size(free)), ORANGE))
 
     async def maybe_backup(self):
         c = self.cfg
@@ -1711,6 +1789,7 @@ class Bridge(discord.Client):
         label, colour = {
             "ready": ("\U0001F7E2 Online", GREEN), "starting": ("\U0001F7E1 Starting…", YELLOW),
             "stuck": ("\U0001F534 Stuck while starting", RED), "offline": ("⚫ Offline", SLATE),
+            "off": ("\U0001F4A4 Switched off", SLATE),
             "repairing": ("\U0001F6E0 Being repaired", ORANGE), "updating": ("⬇ Updating", BLURPLE),
         }.get(state, ("❔ Unknown", SLATE))
         name = re.sub(r"\[[0-9a-fA-F]{6}\]|\[-\]", "", props.get("ServerName") or "7 Days to Die server")
@@ -1784,14 +1863,30 @@ class Bridge(discord.Client):
         c.save("INFO_MESSAGE_ID", msg.id)
 
     async def claude_embed(self, question=""):
-        report = await asyncio.get_running_loop().run_in_executor(
-            None, diagnosis_report, self.cfg, self.watch, self.telnet.connected)
+        if GAME and not GAME.connected:
+            return err_embed(GAME.why(), "Can't check the server")
+        if GAME:
+            report = await GAME.call("diagnose", telnet_up=self.telnet.connected)
+        else:
+            report = await asyncio.get_running_loop().run_in_executor(
+                None, diagnosis_report, self.cfg, self.watch, self.telnet.connected)
         if not self.cfg.anthropic_key:
             return embed("\U0001FA7A Server check", "Add `ANTHROPIC_API_KEY` to the settings to also get Claude's "
                          "explanation (see the guide).", BLURPLE, output=report.splitlines()[-25:])
         title, text = await ask_claude(self.cfg, report, question)
         return embed(title, text[:EMBED_TEXT_LIMIT], TEAL,
                      footer="Claude can make mistakes · logs are sent without IPs, player IDs or passwords")
+
+    # ---- switching the containers on and off
+    async def wake_game(self):
+        """Make sure the game's container is on and the helper there answers. -> error text or None"""
+        if not GAME or GAME.connected:
+            return None
+        if self.power is not None and self.power.can("game") and await self.power.refresh("game") == "stopped":
+            err = await self.power.switch_on("game")
+            if err:
+                return err
+        return None if await GAME.wait_ready(120) else GAME.why()
 
     # ---- game info helpers
     async def online_players(self, max_age=8):

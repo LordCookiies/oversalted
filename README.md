@@ -11,6 +11,7 @@ Manage your 7 Days to Die dedicated server from Discord:
 - **Info display**: address, password, players, blood moon, stats and facts in one live message.
 - **Claude** (optional): `/7dtd diagnose` explains what's wrong.
 - **Minecraft** (`/mc`): a Minecraft Java server in its own container: console, two-way chat, joins and deaths, start/stop, whitelist, backups, updates and stats (SETUP-GUIDE.md, Part M).
+- **Its own container** (optional): the bot stays online while a game's container is off, and can switch the containers on and off (`bash install.sh --move`; SETUP-GUIDE.md, Part N).
 - **League of Legends** (`/lol`): champion and item info, random teams for custom games with a Reroll button, and with a Riot API key: profiles, live games, free rotation and a server leaderboard.
 - **Built for big servers**: cooldowns, caching, a chat spam limit and friendly error messages.
 - **Help menu**: `/help` shows every command by category, with a menu to browse them.
@@ -60,5 +61,8 @@ The bot doesn't install Minecraft. It talks to a Minecraft server on another con
 - the **server list ping** (`MC_PORT`): online, version, players;
 - **SSH** (`MC_SSH`, default `root@MC_HOST`, key `MC_SSH_KEY`, default `/opt/7dtd-discord/minecraft_key`; host key in `minecraft_known_hosts`): the server side must limit this key to a forced command that answers
   `status` (KEY=VALUE lines: `state`, `since`, `restarts`, `version`), `start`, `stop`, `restart`, `log <lines>` (follows `logs/latest.log`), `backup <tag>` (prints `name=` and `size=`), `backups` (`name<TAB>bytes<TAB>epoch<TAB>kept`), `keep <name>`, `restore <name>` (prints `safety=`), `update` (prints `version=`, `changed=yes|no`), `properties` (server.properties without the RCON password) and `diag`.
+
+### The bot in its own container
+`install.sh --move` on a Proxmox host sets this up. `bot.py --agent game.env` is the helper next to the game: started over SSH by a forced command, it exchanges one JSON message per line with the bot (`src/3x-remote.py`). `GAME_HOST` in the bot's `config.env` turns it on; `PVE_HOST`, `PVE_NODE`, `PVE_TOKEN`, `GAME_CT` and `MC_CT` are for switching containers on and off through Proxmox's API.
 
 Settings live in `/opt/7dtd-discord/config.env`. Logs: `journalctl -u 7dtd-discord -f`.

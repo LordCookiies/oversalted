@@ -32,10 +32,16 @@ class TelnetClient:
         self._capture = None
         self._capture_last = 0.0
         self._quiet = False
+        self.gate = None          # optional: only connect while this returns True (the game runs elsewhere)
+        self.tunnel = False       # through SSH: a connection without any greeting isn't a game console
 
     async def run(self):
         delay = 5
+        said = None
         while True:
+            if self.gate is not None and not self.gate():
+                await asyncio.sleep(2)
+                continue
             wait = delay
             try:
                 await self._session()
@@ -52,12 +58,14 @@ class TelnetClient:
             except Exception as e:  # pragma: no cover - safety net
                 log.exception("Unexpected telnet error")
                 reason = repr(e)
-            log.warning("Telnet: %s (retrying in %ss)", reason, wait)
+            if reason != said:
+                log.warning("Telnet: %s (retrying in %ss)", reason, wait)
+                said = reason
             await self._on_state(False, reason)
             await asyncio.sleep(wait)
 
     async def _session(self):
-        log.info("Connecting to telnet %s:%s", self.host, self.port)
+        log.debug("Connecting to telnet %s:%s", self.host, self.port)
         reader, writer = await asyncio.wait_for(asyncio.open_connection(self.host, self.port), 10)
         try:
             buf = await self._login(reader, writer)
@@ -90,6 +98,8 @@ class TelnetClient:
             try:
                 chunk = await asyncio.wait_for(reader.read(4096), 3)
             except asyncio.TimeoutError:
+                if not sent and self.tunnel and not buf:
+                    raise ConnectionError("no answer from the game console yet")
                 if not sent:
                     return buf  # no password prompt: console is open
                 continue

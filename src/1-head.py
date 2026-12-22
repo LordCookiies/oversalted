@@ -15,6 +15,8 @@
 * Live info display (address, password, players, stats) and optional Claude diagnosis.
 * Minecraft (/mc): a Minecraft Java server in another container, reached over RCON, the server list ping and a
   locked-down SSH key: console, chat, joins and deaths, start/stop, whitelist, backups, updates, stats.
+* Can live in its own container: a small helper next to the game (this same file, `--agent`) does the work on the
+  game's files, and Proxmox can switch the game containers on and off from Discord.
 * Everything the bot posts is a (colour-coded) embed.
 * Can share its bot token with another bot program: commands are added without
   touching that bot's own commands, and are re-added if the other bot removes them.
@@ -43,7 +45,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.8.0"
+BOT_VERSION = "2.9.0"
 
 # --------------------------------------------------------------------------- config
 
@@ -91,6 +93,21 @@ class Config:
         self.telnet_host = get("TELNET_HOST", "127.0.0.1")
         self.telnet_port = get_int("TELNET_PORT", 8081)
         self.telnet_password = get("TELNET_PASSWORD")
+        # the game in ANOTHER container (set by the installer when the bot has its own container; see 3x-remote.py)
+        here = os.path.dirname(os.path.abspath(path))
+        self.game_host = get("GAME_HOST")
+        self.game_ssh_user = get("GAME_SSH_USER", "root")
+        self.game_ssh_key = get("GAME_SSH_KEY") or os.path.join(here, "game_key")
+        self.game_telnet_port = self.telnet_port
+        self.game_tunnel_port = get_int("GAME_TUNNEL_PORT", 18081)
+        # switching the game containers on and off through Proxmox
+        self.pve_host = get("PVE_HOST")
+        self.pve_port = get_int("PVE_PORT", 8006)
+        self.pve_node = get("PVE_NODE")
+        self.pve_token = get("PVE_TOKEN")                # user@pve!name=secret
+        self.pve_ca = get("PVE_CA") or os.path.join(here, "proxmox-ca.pem")
+        self.game_ct = get_int("GAME_CT")
+        self.mc_ct = get_int("MC_CT")
         self.start_cmd = get("START_CMD")
         self.stop_cmd = get("STOP_CMD")
         self.restart_cmd = get("RESTART_CMD")

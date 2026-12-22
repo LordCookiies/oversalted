@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.9.0
+- **The bot can have its own container**, so it stays online when you switch a game's container off. On the Proxmox host: `bash install.sh --move` (undo: `--move-back`). Settings, channels, stats and the Minecraft connection move along; the world and its backups stay with the game. The old bot is only switched off after the new one has been checked, and comes back by itself if the new one doesn't get online.
+  - Everything under `/7dtd` keeps working: live console, chat, backups (also the uploads), repair, restore, updates and diagnose. A small helper next to the game does the work there. The bot reaches it with an SSH key that can start only that helper; the game console goes through the same connection, so no settings of the game change.
+  - A repair, restore or backup that is running finishes even when the bot restarts or the connection drops.
+- **Switch the containers on and off from Discord**: `/7dtd server off` and `/mc server off` stop the game, save the world and shut the container down (frees its memory); `start` switches it on again. The bot gets a Proxmox key that can only do this, for these containers only.
+- While 7 Days to Die is switched off there are no warnings or failed backups, the info display says *Switched off*, and the status line shows other facts (also when the game is stopped while Minecraft is running).
+- `7dtd link` in the bot's container checks the connections. `/bot settings` shows them too.
+- The installer picks the container template for this computer's processor (it could pick ARM on a normal PC).
+
 ## 2.8.0
 - **Minecraft** under `/mc`: the same bot now also manages a Minecraft Java server (Paper or vanilla) that runs in its **own** container. The bot reaches it over the network: RCON for commands, the server list ping for status, and an SSH key that may only run the server's `mcctl` tool (no shell).
   - Channels per Discord server: `/mc setup console` (live log; admins type Minecraft commands), `chat` (chat, joins, leaves, deaths, advancements, both ways), `info` (live display: address, version, players, whitelist, top players) and `backups`.

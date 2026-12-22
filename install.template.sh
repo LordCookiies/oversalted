@@ -4,6 +4,8 @@
 #
 #  Install / update / reconfigure:   sudo bash install.sh
 #  Uninstall:                        sudo bash install.sh --uninstall
+#  Give the bot its OWN container:   bash install.sh --move        (on the Proxmox host)
+#  ... and back again:               bash install.sh --move-back   (on the Proxmox host)
 #  Update in place, no questions:    sudo bash install.sh --update   (the bot does this itself)
 #
 #  On a Proxmox host it installs into a container (LXC) for you: either the
@@ -38,13 +40,17 @@ fi
 HAS_SYSTEMD=0; [[ -d /run/systemd/system ]] && HAS_SYSTEMD=1
 
 # ----------------------------------------------------------------- arguments
-MODE=auto; ANSWERS=""; UPDATE_ONLY=0
+MODE=auto; ANSWERS=""; UPDATE_ONLY=0; NO_START=0; GAME_KEY=""
 while (($#)); do
   case $1 in
     --uninstall) MODE=uninstall ;;
     --here) MODE=here ;;
     --update) MODE=here; UPDATE_ONLY=1 ;;
     --answers) ANSWERS=${2:-}; shift ;;
+    --move) MODE=move ;;
+    --move-back) MODE=move-back ;;
+    --no-start) NO_START=1 ;;                                    # used by --move
+    --game-side) MODE=game-side; GAME_KEY=${2:-}; shift ;;       # used by --move, in the game's container
     *) die "Unknown option: $1" ;;
   esac
   shift
@@ -83,6 +89,9 @@ fi
 # ----------------------------------------------------------------- prompts
 HAVE_TTY=0; if (: </dev/tty) 2>/dev/null; then HAVE_TTY=1; fi
 [[ $UPDATE_ONLY == 1 ]] && HAVE_TTY=0
+# the bot moved out of this container: only its helper next to the game lives here
+if [[ $UPDATE_ONLY == 1 && ! -f "$APP_DIR/config.env" && -f "$APP_DIR/game.env" ]]; then MODE=game-side; fi
+[[ $MODE == game-side ]] && HAVE_TTY=0
 
 # ask VAR "question" "default" [secret]   — skipped when VAR is already set (even to empty)
 ask() {
@@ -221,14 +230,67 @@ __PY__
   ok "Game service now saves the world before it stops, and restarts after a crash"
 }
 
-write_cli() {
+write_cli() { # write_cli SETTINGSFILE
   cat >/usr/local/bin/7dtd <<EOF
 #!/bin/sh
 # 7dtd repair | scan | backup | backups | restore | diagnose   (see: 7dtd help)
 [ "\$(id -u)" = 0 ] || exec sudo "\$0" "\$@"
-exec "$APP_DIR/venv/bin/python" "$APP_DIR/bot.py" --cli "\$@" "$APP_DIR/config.env"
+exec "$APP_DIR/venv/bin/python" "$APP_DIR/bot.py" --cli "\$@" "$1"
 EOF
   chmod 755 /usr/local/bin/7dtd
+}
+
+# ----------------------------------------------------------------- the helper next to the game
+# When the bot has its own container, this same bot.py stays here as a helper that only runs when the bot
+# connects. Its SSH key can start nothing but this helper, and reach nothing but the game console.
+install_game_side() {
+  local py="$APP_DIR/venv/bin/python" port keys=/root/.ssh/authorized_keys f="$APP_DIR/game.env"
+  if [[ ! -f $f ]]; then
+    [[ -f "$APP_DIR/config.env" ]] || die "No bot installation found in $APP_DIR"
+    { echo "# 7 Days to Die: settings of the Discord bot's helper next to the game (the bot itself has its own container)."
+      grep -vE '^[[:space:]]*(#|$)' "$APP_DIR/config.env" \
+        | grep -E '^(TELNET_|START_CMD|STOP_CMD|RESTART_CMD|COMMAND_NAME|UPDATE_URL|UPDATE_CMD|STEAM|SERVER_DIR|SERVER_CONFIG_FILE|GAME_USER|LOG_FILE|SAVE_DIR|BACKUP_DIR|BACKUP_KEEP)' || true
+    } >"$f"
+  fi
+  chmod 600 "$f"
+  [[ -x $py ]] || die "The Python environment in $APP_DIR is missing."
+  "$py" -c 'import discord' 2>/dev/null || "$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check "discord.py>=2.3,<3"
+  if ! "$py" "$APP_DIR/bot.py" --cli help "$f" >/dev/null; then
+    [[ -f "$APP_DIR/bot.py.prev" ]] && cp -f "$APP_DIR/bot.py.prev" "$APP_DIR/bot.py"
+    die "The new version doesn't run here; the previous one was put back."
+  fi
+  write_game_stop_helper
+  harden_game_service
+  write_cli "$f"
+  cat >/usr/local/sbin/7dtd-agent <<EOF
+#!/bin/sh
+# started over SSH by the Discord bot (see /root/.ssh/authorized_keys)
+exec "$py" -u "$APP_DIR/bot.py" --agent "$f"
+EOF
+  chmod 755 /usr/local/sbin/7dtd-agent
+  if [[ -n $GAME_KEY ]]; then
+    [[ $GAME_KEY =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9@._-]+)?$ ]] || die "That's not an SSH key."
+    if [[ ! -x /usr/sbin/sshd ]]; then
+      info "Installing the SSH server"
+      apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server >/dev/null
+    fi
+    ls /etc/ssh/ssh_host_ed25519_key.pub >/dev/null 2>&1 || ssh-keygen -A >/dev/null
+    mkdir -p /run/sshd
+    if /usr/sbin/sshd -T 2>/dev/null | grep -qix 'permitrootlogin no'; then
+      mkdir -p /etc/ssh/sshd_config.d
+      echo "PermitRootLogin forced-commands-only" >/etc/ssh/sshd_config.d/00-7dtd-bot.conf
+      systemctl restart ssh 2>/dev/null || systemctl restart sshd || true
+    fi
+    systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
+    port=$(sed -n 's/^TELNET_PORT=//p' "$f" | head -n1)
+    install -d -m 700 /root/.ssh
+    touch "$keys"; chmod 600 "$keys"
+    sed -i '\#/usr/local/sbin/7dtd-agent#d' "$keys"
+    [[ -s $keys && -n $(tail -c1 "$keys") ]] && echo >>"$keys"
+    printf 'command="/usr/local/sbin/7dtd-agent",restrict,port-forwarding,permitopen="127.0.0.1:%s",permitlisten="127.0.0.1:1" %s\n' \
+      "${port:-8081}" "$GAME_KEY" >>"$keys"
+  fi
+  ok "The bot's helper is ready next to the game"
 }
 
 # ----------------------------------------------------------------- 7DTD config detection
@@ -567,9 +629,9 @@ ct_run_installer() { # ct_run_installer CTID [--update]  — copy this script (+
   pct exec "$ctid" -- bash /root/7dtd-discord-install.sh "$mode" --answers /root/.7dtd-answers
 }
 
-create_container() { # sets NEW_CTID
-  local tstore rstore tmpl
-  NEW_CTID=$(pvesh get /cluster/nextid)
+create_container() { # create_container [MEMORY_MB] — sets NEW_CTID
+  local tstore rstore tmpl tmpls made=0 mem=${1:-512} name=${CT_NAME:-7dtd-discord}
+  [[ -n ${NEW_CTID:-} ]] || NEW_CTID=$(pvesh get /cluster/nextid)
   tstore=$(pvesm status -content vztmpl 2>/dev/null | awk 'NR>1 && $3=="active"{print $1; exit}')
   rstore=$(pvesm status -content rootdir 2>/dev/null | awk 'NR>1 && $3=="active"{print $1; exit}')
   [[ -n $tstore && -n $rstore ]] || die "Could not find Proxmox storage for container templates/disks."
@@ -577,14 +639,22 @@ create_container() { # sets NEW_CTID
   ask CT_BRIDGE "Network bridge" "vmbr0"
   info "Getting the Debian container template (only downloaded once)…"
   pveam update >/dev/null 2>&1 || true
-  tmpl=$(pveam available --section system 2>/dev/null | awk '{print $2}' | grep -E '^debian-[0-9]+-standard' | grep "_$(dpkg --print-architecture 2>/dev/null || echo amd64)\." | sort -V | tail -n1)
-  [[ -n $tmpl ]] || die "Could not find a Debian template (is the Proxmox host online?)."
-  pveam list "$tstore" | grep -q "$tmpl" || pveam download "$tstore" "$tmpl" >/dev/null
-  info "Creating container $NEW_CTID (7dtd-discord: 1 CPU, 512 MB RAM, 4 GB disk)…"
-  pct create "$NEW_CTID" "$tstore:vztmpl/$tmpl" --hostname 7dtd-discord --cores 1 --memory 512 --swap 256 \
-    --rootfs "$CT_STORAGE:4" --net0 "name=eth0,bridge=$CT_BRIDGE,ip=dhcp" --unprivileged 1 --features nesting=1 \
-    --onboot 1 --description "7 Days to Die <-> Discord bridge" >/dev/null
-  pct start "$NEW_CTID"
+  mapfile -t tmpls < <(pveam available --section system 2>/dev/null | awk '{print $2}' | grep -E '^debian-(1[2-9]|[2-9][0-9])-standard' \
+    | grep "_$(dpkg --print-architecture 2>/dev/null || echo amd64)\." | sort -Vr)
+  ((${#tmpls[@]})) || die "Could not find a Debian template (is the Proxmox host online?)."
+  for tmpl in "${tmpls[@]:0:2}"; do     # the newest Debian can be too new for an older Proxmox: then the one before
+    pveam list "$tstore" | grep -q "$tmpl" || pveam download "$tstore" "$tmpl" >/dev/null || continue
+    info "Creating container $NEW_CTID ($name: 1 CPU, $mem MB RAM, 4 GB disk, ${tmpl%%_*})…"
+    if pct create "$NEW_CTID" "$tstore:vztmpl/$tmpl" --hostname "$name" --cores 1 --memory "$mem" --swap 256 \
+      --rootfs "$CT_STORAGE:4" --net0 "name=eth0,bridge=$CT_BRIDGE,ip=dhcp" --unprivileged 1 --features nesting=1 \
+      --onboot 1 --description "Discord bot for the game servers" >/dev/null; then made=1; break; fi
+    warn "That didn't work with ${tmpl%%_*}."
+  done
+  ((made)) || die "Couldn't create the container (see the message above)."
+  if ! pct start "$NEW_CTID"; then
+    pct start "$NEW_CTID" --debug 2>&1 | grep -E 'ERROR|WARN' | tail -n 8 || true
+    die "Container $NEW_CTID was created but doesn't start. Remove it with:  pct destroy $NEW_CTID"
+  fi
   info "Waiting for the container's network…"
   local i
   for i in $(seq 1 60); do
@@ -592,6 +662,181 @@ create_container() { # sets NEW_CTID
     sleep 2
   done
   die "Container $NEW_CTID has no internet access (check bridge '$CT_BRIDGE' / DHCP), then re-run."
+}
+
+# ----------------------------------------------------------------- the bot's own container (--move)
+running_cts() { pct list 2>/dev/null | awk 'NR>1 && $2=="running"{print $1}'; }
+
+ct_with() { # ct_with FILE -> the first running container that has it
+  local id
+  for id in $(running_cts); do pct exec "$id" -- test -e "$1" 2>/dev/null && { echo "$id"; return 0; }; done
+  return 0
+}
+
+ct_set_conf() { # ct_set_conf CTID KEY VALUE — like set_conf, in a container's config.env
+  pct exec "$1" -- env K="$2" V="$3" F="$APP_DIR/config.env" sh -c '
+    umask 077
+    awk "BEGIN{k=ENVIRON[\"K\"]; v=ENVIRON[\"V\"]} index(\$0, k \"=\")==1 {if (!d) print k \"=\" v; d=1; next} {print} END{if (!d) print k \"=\" v}" "$F" >"$F.new" \
+      && cat "$F.new" >"$F"; rm -f "$F.new"'
+}
+
+# what the bot remembers: settings, channels, stats, the key to the Minecraft server. (World backups stay with the game.)
+STATE_FILES="config.env guilds.json stats.json commands-owned.json minecraft_key minecraft_key.pub minecraft_known_hosts minecraft-stats.json"
+copy_state() { # copy_state FROM TO
+  local t; t=$(mktemp); chmod 600 "$t"
+  pct exec "$1" -- sh -c "cd $APP_DIR && tar -cf - \$(ls $STATE_FILES 2>/dev/null)" >"$t"
+  pct exec "$2" -- mkdir -p "$APP_DIR"
+  pct push "$2" "$t" /root/.bot-state.tar --perms 600
+  rm -f "$t"
+  pct exec "$2" -- sh -c "tar -C $APP_DIR --no-same-owner -xf /root/.bot-state.tar; rm -f /root/.bot-state.tar; chmod 600 $APP_DIR/config.env"
+}
+
+setup_power() { # the bot may switch ONLY the given containers on and off; sets PVE_TOKEN_VALUE
+  local id user=discordbot@pve role=DiscordBotPower
+  pveum role add $role --privs "VM.PowerMgmt VM.Audit" 2>/dev/null || pveum role modify $role --privs "VM.PowerMgmt VM.Audit" || return 1
+  pveum user add $user --comment "Discord bot: may switch the game containers on and off" 2>/dev/null || true
+  pveum user token remove $user power >/dev/null 2>&1 || true
+  PVE_TOKEN_VALUE=$(pveum user token add $user power --privsep 0 --output-format json | tr -d '\n' | sed -n 's/.*"value" *: *"\([^"]*\)".*/\1/p')
+  [[ -n $PVE_TOKEN_VALUE ]] || return 1
+  for id in "$@"; do pveum acl modify "/vms/$id" --users $user --roles $role || return 1; done
+}
+
+write_link_conf() { # write_link_conf BOT_CT — how the bot reaches the game's container and Proxmox
+  local c=$1
+  ct_set_conf "$c" GAME_HOST "$GAME_IP"
+  ct_set_conf "$c" GAME_SSH_KEY "$APP_DIR/game_key"
+  ct_set_conf "$c" GAME_CT "$GAME_ID"
+  if [[ -n ${PVE_TOKEN_VALUE:-} ]]; then
+    ct_set_conf "$c" PVE_HOST "$PVE_IP"
+    ct_set_conf "$c" PVE_NODE "$(hostname)"
+    ct_set_conf "$c" PVE_TOKEN "discordbot@pve!power=$PVE_TOKEN_VALUE"
+    [[ -n ${MC_ID:-} ]] && ct_set_conf "$c" MC_CT "$MC_ID"
+  fi
+  return 0
+}
+
+move_bot() { # move_bot FROM_CT
+  GAME_ID=$1
+  local new pub hostkey ans i ready="" want tmp
+  pct exec "$GAME_ID" -- grep -q '^GAME_HOST=.' "$APP_DIR/config.env" && die "The bot already has its own container ($GAME_ID)."
+  GAME_IP=$(pct exec "$GAME_ID" -- hostname -I | awk '{print $1}')
+  [[ -n $GAME_IP ]] || die "Container $GAME_ID has no network address."
+  MC_ID=$(ct_with /usr/local/bin/mcctl)
+  echo
+  echo "   The bot moves from container $GAME_ID ($(ct_name "$GAME_ID")) to a new small one. Your game server keeps running,"
+  echo "   your world and its backups stay where they are. The old bot stays on until the new one has been checked."
+  echo
+  ask NEW_CTID "ID for the bot's container" "$(pvesh get /cluster/nextid)"
+  pct status "$NEW_CTID" >/dev/null 2>&1 && die "Container $NEW_CTID already exists. Pick another ID."
+  ask CT_NAME "Its name" "discord-bot"
+  local power=0
+  if yesno "May the bot switch container $GAME_ID${MC_ID:+ and $MC_ID (Minecraft)} on and off from Discord?" Y; then power=1; fi
+  create_container 1024
+  new=$NEW_CTID
+  # same clock as before: times in Discord stay right
+  if pct exec "$GAME_ID" -- test -e /etc/localtime; then
+    tmp=$(mktemp); pct exec "$GAME_ID" -- cat /etc/localtime >"$tmp"
+    pct exec "$new" -- rm -f /etc/localtime; pct push "$new" "$tmp" /etc/localtime --perms 644; rm -f "$tmp"
+  fi
+
+  info "Installing the bot in container $new (it doesn't start yet)…"
+  copy_state "$GAME_ID" "$new"
+  pct push "$new" "$SELF" /root/7dtd-discord-install.sh --perms 700
+  pct exec "$new" -- bash /root/7dtd-discord-install.sh --update --no-start || move_failed "$new" "Installing the bot in container $new failed."
+  pct exec "$new" -- sh -c "[ -f $APP_DIR/game_key ] || ssh-keygen -q -t ed25519 -N '' -C discord-bot -f $APP_DIR/game_key"
+  pub=$(pct exec "$new" -- cat "$APP_DIR/game_key.pub")
+
+  info "Setting up the bot's helper next to the game (container $GAME_ID)…"
+  pct push "$GAME_ID" "$SELF" /root/7dtd-discord-install.sh --perms 700
+  pct exec "$GAME_ID" -- bash /root/7dtd-discord-install.sh --game-side "$pub" || move_failed "$new" "Setting up the helper in container $GAME_ID failed."
+  hostkey=$(pct exec "$GAME_ID" -- cat /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $1" "$2}')
+  pct exec "$new" -- env L="7dtd-game $hostkey" F="$APP_DIR/game_known_hosts" sh -c 'echo "$L" >"$F"; chmod 644 "$F"'
+
+  PVE_TOKEN_VALUE=""
+  if ((power)); then
+    PVE_IP=$(ip -4 -o addr show dev "$CT_BRIDGE" 2>/dev/null | awk '{print $4; exit}'); PVE_IP=${PVE_IP%/*}
+    [[ -n $PVE_IP ]] || PVE_IP=$(hostname -i | awk '{print $1}')
+    if setup_power "$GAME_ID" ${MC_ID:+"$MC_ID"}; then
+      tmp=$(mktemp); cat /etc/pve/pve-root-ca.pem >"$tmp"
+      [[ -f /etc/pve/local/pveproxy-ssl.pem ]] && cat /etc/pve/local/pveproxy-ssl.pem >>"$tmp"
+      pct push "$new" "$tmp" "$APP_DIR/proxmox-ca.pem" --perms 644; rm -f "$tmp"
+      ok "The bot may switch container $GAME_ID${MC_ID:+ and $MC_ID} on and off, and nothing else"
+    else
+      warn "Couldn't make the Proxmox key, so the bot can't switch containers on and off. The rest works."
+      PVE_TOKEN_VALUE=""
+    fi
+  fi
+  write_link_conf "$new"
+
+  info "Checking the connection from the bot's new container…"
+  pct exec "$new" -- /usr/local/bin/7dtd link || move_failed "$new" "The new container can't reach the game's container."
+
+  info "Switching over…"
+  pct exec "$GAME_ID" -- systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
+  copy_state "$GAME_ID" "$new"          # again: what changed in the meantime
+  write_link_conf "$new"
+  want=$(pct exec "$new" -- sed -n 's/^BOT_VERSION = "\(.*\)"/\1/p' "$APP_DIR/bot.py")
+  pct exec "$new" -- rm -f "$APP_DIR/.ready"
+  pct exec "$new" -- systemctl enable --now "$SERVICE" >/dev/null 2>&1 || true
+  for i in $(seq 1 "${READY_TRIES:-45}"); do
+    [[ "$(pct exec "$new" -- cat "$APP_DIR/.ready" 2>/dev/null)" == "$want" ]] && { ready=1; break; }
+    sleep 2
+  done
+  if [[ -z $ready ]]; then
+    warn "The bot didn't come online in its new container. Last lines of its log:"
+    pct exec "$new" -- journalctl -u "$SERVICE" -n 15 --no-pager || true
+    pct exec "$new" -- systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
+    pct exec "$GAME_ID" -- systemctl enable --now "$SERVICE" >/dev/null 2>&1 || true
+    move_failed "$new" "The old bot is running again in container $GAME_ID."
+  fi
+  # from now on the old one can't start by accident (two bots would answer everything twice)
+  pct exec "$GAME_ID" -- mv "$APP_DIR/config.env" "$APP_DIR/config.env.moved"
+  echo
+  ok "${B}Done!${N} The bot now lives in container $new ($CT_NAME) and is online."
+  if [[ -n ${MC_ID:-} ]]; then echo "   Minecraft (container $MC_ID) stays connected as it was."; fi
+  cat <<EOF
+
+   In Discord:
+     /bot settings               shows both connections
+     /7dtd server start          also switches container $GAME_ID on when it's off
+     /7dtd server off            stops the game and switches its container off
+   Give Discord a minute to show the new options (restart Discord if they don't appear).
+
+   Changed your mind?  bash $(basename "$SELF") --move-back
+EOF
+}
+
+remove_link() { # remove_link GAME_CT — the bot is (still) in that container: the keys for the link aren't needed
+  pct exec "$1" -- sh -c "sed -i '\\#/usr/local/sbin/7dtd-agent#d' /root/.ssh/authorized_keys 2>/dev/null
+    rm -f $APP_DIR/game.env /usr/local/sbin/7dtd-agent
+    [ -f /usr/local/bin/7dtd ] && sed -i 's#$APP_DIR/game.env#$APP_DIR/config.env#' /usr/local/bin/7dtd; true"
+  pveum user token remove discordbot@pve power >/dev/null 2>&1 || true
+}
+
+move_failed() { # move_failed NEW_CT MESSAGE — nothing was switched over: the old bot is still the one that runs
+  warn "$2"
+  if yesno "Remove the new container $1 again? (made just now, nothing of yours is in it)" Y; then
+    pct stop "$1" >/dev/null 2>&1 || true
+    pct destroy "$1" >/dev/null && ok "Container $1 removed"
+  fi
+  remove_link "$GAME_ID"
+  die "The bot was NOT moved: it still runs in container $GAME_ID, as before. Send me the lines above and I'll look at it."
+}
+
+move_back() {
+  local new game
+  new=$(ct_with "$APP_DIR/config.env"); game=$(ct_with "$APP_DIR/config.env.moved")
+  [[ -n $new && -n $game && $new != "$game" ]] || die "Both containers must be running: the bot's own one and the game's."
+  yesno "Move the bot from container $new back into the game's container $game?" Y || exit 0
+  pct exec "$new" -- systemctl disable --now "$SERVICE" >/dev/null 2>&1 || true
+  copy_state "$new" "$game"
+  # settings of the link don't belong there; the game's own settings come from before the move
+  pct exec "$game" -- sh -c "cd $APP_DIR && grep -vE '^(GAME_|PVE_|MC_CT=)' config.env >config.env.new; grep '^GAME_USER=' config.env.moved >>config.env.new; cat config.env.new >config.env; rm -f config.env.new; chmod 600 config.env"
+  pct exec "$game" -- bash "$APP_DIR/install.sh" --update
+  pct exec "$game" -- rm -f "$APP_DIR/config.env.moved"
+  remove_link "$game"
+  ok "The bot is back in container $game. Its own container isn't needed any more; remove it with:"
+  echo "     pct stop $new; pct destroy $new"
 }
 
 proxmox_main() {
@@ -616,6 +861,10 @@ proxmox_main() {
 
   if [[ -n $existing ]]; then
     ok "The bridge is already installed in container $existing ($(ct_name "$existing"))."
+    if pct exec "$existing" -- sh -c "grep -q '^SERVER_DIR=.' $APP_DIR/config.env && ! grep -q '^GAME_HOST=.' $APP_DIR/config.env"; then
+      echo "   It shares that container with your game server, so it goes offline when you switch that off."
+      if yesno "Give the bot its own container?" N; then move_bot "$existing"; return; fi
+    fi
     if yesno "Update it there and keep your settings?" Y; then
       SELF=$SELF ct_run_installer "$existing" --update; return
     fi
@@ -679,6 +928,17 @@ proxmox_main() {
   echo "   Uninstall: pct exec $target -- bash $APP_DIR/install.sh --uninstall"
 }
 
+if [[ $MODE == move || $MODE == move-back ]]; then
+  is_proxmox_host || die "Run this on the Proxmox host (in the web page: click your node, then >_ Shell)."
+  SELF=$(readlink -f "$0")
+  echo; echo "${B}  Discord bot: its own container${N}"; echo
+  if [[ $MODE == move-back ]]; then move_back; exit 0; fi
+  FROM=$(ct_with "$APP_DIR/config.env")
+  [[ -n $FROM ]] || die "I couldn't find the bot in a running container."
+  move_bot "$FROM"
+  exit 0
+fi
+
 if [[ $MODE == auto ]] && is_proxmox_host; then
   proxmox_main
   exit 0
@@ -689,7 +949,7 @@ echo
 echo "${B}  7 Days to Die  ⇄  Discord bridge installer${N}"
 echo
 
-install_deps
+[[ $MODE == game-side ]] || install_deps
 if ! command -v ssh >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
   # the bot reaches a Minecraft server in another container over SSH (/mc)
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client >/dev/null 2>&1 \
@@ -701,7 +961,9 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || die "Python $PYV
 ok "Python $PYV"
 
 KEEP_CONFIG=0
-if [[ $UPDATE_ONLY == 1 ]]; then
+if [[ $MODE == game-side ]]; then
+  KEEP_CONFIG=1
+elif [[ $UPDATE_ONLY == 1 ]]; then
   [[ -f "$APP_DIR/config.env" ]] || die "--update needs an existing installation in $APP_DIR"
   KEEP_CONFIG=1
 elif [[ -f "$APP_DIR/config.env" ]]; then
@@ -760,9 +1022,12 @@ mkdir -p "$APP_DIR"
 # keep a copy of this installer for later updates / uninstall
 if [[ -f "$0" && "$(readlink -f "$0")" != "$APP_DIR/install.sh" ]]; then cp "$0" "$APP_DIR/install.sh"; chmod 700 "$APP_DIR/install.sh"; fi
 
+[[ $MODE == game-side && -f "$APP_DIR/bot.py" ]] && cp -f "$APP_DIR/bot.py" "$APP_DIR/bot.py.prev"
 cat >"$APP_DIR/bot.py" <<'__7DTD_BOT_PY__'
 __BOT_PY__
 __7DTD_BOT_PY__
+
+if [[ $MODE == game-side ]]; then install_game_side; exit 0; fi
 
 if [[ $KEEP_CONFIG == 0 ]]; then
   umask_old=$(umask); umask 077
@@ -873,7 +1138,7 @@ info "Installing discord.py (Python virtual environment)"
 "$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check --upgrade "discord.py>=2.3,<3"
 "$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check --upgrade "anthropic>=2.19" \
   || warn "Couldn't install the Claude package: /7dtd diagnose will work without Claude's explanation."
-write_cli
+write_cli "$APP_DIR/config.env"
 "$APP_DIR/venv/bin/python" -m py_compile "$APP_DIR/bot.py"
 chown -R "$RUN_USER": "$APP_DIR"
 chmod 600 "$APP_DIR/config.env"
@@ -899,6 +1164,7 @@ RestartSec=10
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
+  if [[ $NO_START == 1 ]]; then ok "Bot is ready to start"; exit 0; fi
   systemctl enable "$SERVICE" >/dev/null 2>&1
   systemctl restart "$SERVICE"
   sleep 6

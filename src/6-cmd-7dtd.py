@@ -308,7 +308,8 @@ def register_7dtd(bot, k):
         app_commands.Choice(name="start", value="start"),
         app_commands.Choice(name="stop", value="stop"),
         app_commands.Choice(name="restart", value="restart"),
-    ])
+    ] + ([app_commands.Choice(name="off: stop it and switch its whole container off", value="off")]
+         if GAME and bot.power is not None and bot.power.can("game") else []))
     async def server(inter: discord.Interaction, action: app_commands.Choice[str]):
         if not await require_admin(inter):
             return
@@ -330,7 +331,7 @@ def register_7dtd(bot, k):
         async def stop():
             await warn_players("Server is going down in 5 seconds (requested from Discord)")
             if cfg.stop_cmd:
-                return await run_shell(cfg.stop_cmd)
+                return await game_shell(cfg, "stop")
             if not bot.telnet.connected:
                 return 1, "The server isn't running (console not reachable)."
             await bot.telnet.send("shutdown")
@@ -343,6 +344,21 @@ def register_7dtd(bot, k):
         if bot.updating:
             await inter.followup.send(embed=err_embed("An update is running right now. The server starts again by itself when it's done.", "Busy updating"))
             return
+        if a == "off":
+            await switch_off(inter, stop)
+            return
+        if GAME and not GAME.connected:
+            if a == "stop":
+                await inter.followup.send(embed=embed("\U0001F4A4 Already off" if GAME.off else "Can't stop it", GAME.why(), SLATE))
+                return
+            a = "start"
+            note = await inter.followup.send(embed=embed("\U0001F50C Switching the container on…", (
+                "This takes about a minute."), YELLOW, footer=by(inter)), wait=True)
+            err = await bot.wake_game()
+            if err:
+                await note.edit(embed=err_embed(err, "Couldn't switch it on"))
+                return
+            await note.edit(embed=ok_embed("Container is on", None, footer=by(inter)))
         titles = {"start": "▶ Starting server…", "stop": "⏹ Stopping server…", "restart": "\U0001F504 Restarting server…"}
         if a in ("start", "restart") and not (cfg.start_cmd or (a == "restart" and cfg.restart_cmd)):
             await inter.followup.send(embed=not_set_up)
@@ -353,26 +369,55 @@ def register_7dtd(bot, k):
         msg = await inter.followup.send(embed=embed(titles[a], "Players get a 5 second warning." if a != "start" else
                                                     "This takes a moment…", YELLOW, footer=by(inter)), wait=True)
         if a == "start":
-            rc, out = await run_shell(cfg.start_cmd)
+            rc, out = await game_shell(cfg, "start")
         elif a == "stop":
             rc, out = await stop()
         elif cfg.restart_cmd:
             await warn_players("Server is restarting in 5 seconds (requested from Discord)")
-            rc, out = await run_shell(cfg.restart_cmd)
+            rc, out = await game_shell(cfg, "restart")
         else:
             rc, out = await stop()
             await asyncio.sleep(10)
-            rc2, out2 = await run_shell(cfg.start_cmd)
+            rc2, out2 = await game_shell(cfg, "start")
             rc, out = rc or rc2, (out + "\n" + out2).strip()
         lines = [l for l in out.splitlines() if l.strip()] if out else None
         if rc == 0:
             done = {"start": ("\U0001F7E2 Server is starting", "It needs 1-3 minutes to load. The console channel says when it's online."),
-                    "stop": ("\U0001F534 Server stopped", "The world was saved."),
+                    "stop": ("\U0001F534 Server stopped", "The world was saved." + (
+                        "\nNot playing for a while? `/%s server off` also frees its memory." % N
+                        if GAME and bot.power is not None and bot.power.can("game") else "")),
                     "restart": ("\U0001F504 Server restarting", "Back online in 1-3 minutes.")}[a]
             e = embed(done[0], done[1], GREEN, output=lines, footer=by(inter))
         else:
             e = embed("⚠️ %s failed" % a.capitalize(), None, RED, output=lines or ["exit code %s" % rc], footer=by(inter))
         await msg.edit(embed=e)
+
+    async def switch_off(inter, stop):
+        """Stop the game the normal way, then shut its container down."""
+        if bot.repairing or bot.backing_up:
+            await inter.followup.send(embed=err_embed("A repair, restore or backup is running. Try again when it's done.", "Busy"))
+            return
+        if GAME.off:
+            await inter.followup.send(embed=embed("\U0001F4A4 Already off", GAME.why(), SLATE))
+            return
+        msg = await inter.followup.send(embed=embed("⏹ Stopping the game…", "Players get a 5 second warning.", YELLOW,
+                                                    footer=by(inter)), wait=True)
+        if game_process_running():
+            await stop()
+            for _ in range(180):
+                if not game_process_running():
+                    break
+                await asyncio.sleep(1)
+            else:
+                await msg.edit(embed=err_embed("The game didn't stop within 3 minutes, so I left the container on.",
+                                               "Not switched off"))
+                return
+        await msg.edit(embed=embed("\U0001F50C Switching the container off…", None, YELLOW, footer=by(inter)))
+        err = await bot.power.switch_off("game")
+        await bot.refresh_info()
+        await msg.edit(embed=err_embed(err, "Couldn't switch it off") if err else embed(
+            "\U0001F4A4 7 Days to Die is switched off", "The world was saved and the container's memory is free again.\n"
+            "Play again with `/%s server start`." % N, GREEN, footer=by(inter)))
 
     @group.command(name="update", description="Update the game server to the newest version of 7 Days to Die (admin)")
     @app_commands.describe(check_only="Only check whether there is an update", warning="Warn online players first",
@@ -387,6 +432,9 @@ def register_7dtd(bot, k):
         if not await require_admin(inter):
             return
         await inter.response.defer()
+        if GAME and not GAME.connected:
+            await inter.followup.send(embed=err_embed(GAME.why(), "Can't update now"))
+            return
         if not bot.updates_configured():
             await inter.followup.send(embed=err_embed(
                 "Updating from Discord isn't set up yet.\nRe-run the installer: it finds (or installs) SteamCMD "
@@ -550,7 +598,11 @@ def register_7dtd(bot, k):
         if not b:
             await inter.response.send_message(embed=err_embed("No backup called `%s`." % backup), ephemeral=True)
             return
-        set_backup_keep(b, keep)
+        try:
+            await keep_backup(b, keep)
+        except (OSError, RuntimeError) as ex:
+            await inter.response.send_message(embed=err_embed(str(ex)), ephemeral=True)
+            return
         if not keep:
             await inter.response.send_message(embed=ok_embed("Backup no longer kept forever", (
                 "`%s` is cleaned up like the others again." % b["name"]), footer=by(inter)))

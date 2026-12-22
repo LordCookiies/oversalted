@@ -330,8 +330,29 @@ class Minecraft:
                 "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=30", "-o", "LogLevel=ERROR",
                 c.mc_ssh] + [str(a) for a in args]
 
+    def switched_off(self):
+        """Its container is off (Proxmox says so)."""
+        return self.bot.power is not None and self.bot.power.is_off("mc")
+
+    async def wake(self):
+        """Make sure its container is on and answers. -> error text or None"""
+        power = self.bot.power
+        if power is None or not power.can("mc") or await power.refresh("mc") != "stopped":
+            return None
+        err = await power.switch_on("mc")
+        if err:
+            return err
+        for _ in range(30):
+            if (await self.ssh("status", timeout=15))[0] == 0:
+                return None
+            await asyncio.sleep(3)
+        return "The container is on, but doesn't answer yet (%s)." % (self.ssh_error or "no answer")
+
     async def ssh(self, *args, timeout=60):
         """-> (exit code, output). -1 = couldn't run / timed out."""
+        if self.switched_off():
+            self.ssh_error = "its container is switched off"
+            return -1, "The Minecraft container is switched off. Start it with `/%s server start`." % self.cfg.mc_command
         try:
             rc, lines = await stream_process(self.ssh_args(*args), timeout=timeout, keep=400)
         except (OSError, FileNotFoundError) as ex:
@@ -411,6 +432,10 @@ class Minecraft:
         delay = 5
         while not self.bot.is_closed():
             started = time.monotonic()
+            if self.switched_off():
+                self.log_ok, delay = False, 5
+                await asyncio.sleep(5)
+                continue
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *self.ssh_args("log", "0"), stdin=asyncio.subprocess.DEVNULL,
@@ -523,6 +548,10 @@ class Minecraft:
             await asyncio.sleep(self.POLL_SECONDS)
 
     async def poll(self, full=True):
+        if self.switched_off():
+            self.service, self.ping = {}, None
+            self.set_state("offline", "container is off")
+            return
         if full or not self.service:
             rc, out = await self.ssh("status", timeout=25)
             self.service = self.kv(out) if rc == 0 else {}
@@ -844,6 +873,8 @@ class Minecraft:
             await asyncio.sleep(600)
 
     async def maybe_backup(self, hours):
+        if self.switched_off():
+            return
         items = await self.load_backups(max_age=0)
         if self.ssh_error and not items:
             return
@@ -1071,7 +1102,9 @@ def register_mc(bot, k):
 
     # ---------------- control
     @group.command(name="server", description="Start, stop or restart the Minecraft server (admin)")
-    @app_commands.choices(action=[app_commands.Choice(name=n, value=n) for n in ("start", "stop", "restart")])
+    @app_commands.choices(action=[app_commands.Choice(name=n, value=n) for n in ("start", "stop", "restart")] + (
+        [app_commands.Choice(name="off: stop it and switch its whole container off", value="off")]
+        if bot.power is not None and bot.power.can("mc") else []))
     @app_commands.describe(delay="Seconds of warning for the players before stop/restart (default 10)")
     async def server(inter: discord.Interaction, action: app_commands.Choice[str], delay: Optional[int] = 10):
         if not await require_admin(inter):
@@ -1082,6 +1115,20 @@ def register_mc(bot, k):
         act = action.value
         await inter.response.defer()
         delay = max(0, min(delay or 0, 300))
+        if mc.switched_off():
+            if act in ("stop", "off"):
+                await inter.followup.send(embed=embed("\U0001F4A4 Already off", "Start it with `/%s server start`." % mc.cfg.mc_command, SLATE))
+                return
+            act = "start"
+            note = await inter.followup.send(embed=embed("\U0001F50C Switching the container on…",
+                                                         "This takes about a minute.", YELLOW, footer=by(inter)), wait=True)
+            err = await mc.wake()
+            if err:
+                await note.edit(embed=err_embed(err, "Couldn't switch it on"))
+                return
+            await note.edit(embed=ok_embed("Container is on", None, footer=by(inter)))
+        off = act == "off"
+        act = "stop" if off else act
         if act != "start" and mc.reachable() and mc.online and delay:
             try:
                 await mc.command('tellraw @a ' + _json.dumps({"text": "Server %s in %d seconds" % (
@@ -1090,6 +1137,15 @@ def register_mc(bot, k):
                 pass
             await asyncio.sleep(delay)
         rc, out = await mc.ssh(act, timeout=240)
+        if rc == 0 and off:
+            msg = await inter.followup.send(embed=embed("\U0001F50C Switching the container off…", "The world was saved.",
+                                                        YELLOW, footer=by(inter)), wait=True)
+            err = await bot.power.switch_off("mc")
+            await mc.poll()
+            await msg.edit(embed=err_embed(err, "Couldn't switch it off") if err else embed(
+                "\U0001F4A4 Minecraft is switched off", "The container's memory is free again.\n"
+                "Play again with `/%s server start`." % mc.cfg.mc_command, GREEN, footer=by(inter)))
+            return
         if rc == 0:
             await inter.followup.send(embed=ok_embed("Minecraft server: %s" % act, {
                 "start": "Starting. I'll say here and in the console channel when players can join.",

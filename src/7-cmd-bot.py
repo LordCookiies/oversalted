@@ -137,9 +137,18 @@ def register_bot(bot, k):
         e.add_field(name="Claude", value="\u2705 set up" if c.anthropic_key else "not set up")
         e.add_field(name="Updates from Discord", value="\u2705 set up" if bot.updates_configured() else "\u274C not set up")
         e.add_field(name="Bot version", value="v%s%s" % (BOT_VERSION, " · auto-updates" if c.update_url and c.auto_update_bot else ""))
+        where = "`%s:%s`" % (c.telnet_host, c.telnet_port)
+        if GAME:
+            where = "`%s` · container %s" % (GAME.host, "\u2705 linked (helper v%s)" % GAME.version if GAME.connected
+                                             else "\U0001F4A4 off" if GAME.off else "\u274C " + esc(GAME.error[:120]))
         e.add_field(name="Game server", inline=False, value=(
-            "\U0001F7E2 connected" if bot.telnet.connected else "\U0001F534 not connected") + " · `%s:%s`" % (
-            c.telnet_host, c.telnet_port))
+            "\U0001F7E2 connected" if bot.telnet.connected else "\U0001F534 not connected") + " · " + where)
+        if bot.power is not None:
+            names = {"game": "7 Days to Die", "mc": "Minecraft"}
+            e.add_field(name="Switching containers on/off", inline=False, value="\u274C " + esc(bot.power.error[:200])
+                        if bot.power.error else " · ".join("%s (%d): %s" % (
+                            names[w], i, {"running": "on", "stopped": "off"}.get(bot.power.states.get(w), "?"))
+                            for w, i in bot.power.ids.items()))
         if bot.mc is not None:
             mc = bot.mc
             e.add_field(name="Minecraft server", inline=False, value="%s · `%s` · RCON %s · live log %s%s\n"

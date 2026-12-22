@@ -1,6 +1,7 @@
-# Setup guide: 7 Days to Die ⇄ Discord bot (v2.8)
+# Setup guide: 7 Days to Die ⇄ Discord bot (v2.9)
 
 **What's new in 2.8**
+- 🏠 **The bot in its own container**: it stays online while a game's container is switched off, and can switch those containers on and off. See **Part N**.
 - ⛏ **Minecraft** under `/mc`: the same bot now runs your Minecraft server's console, chat, whitelist, backups and stats. The Minecraft server gets its own container. See **Part M**.
 
 **What's new in 2.5**
@@ -325,7 +326,7 @@ In that server the bot only has `/lol` and `/help`. The game server, backups, co
 
 ## Part M: Minecraft server
 
-The Minecraft server runs in its **own container**, next to the 7 Days to Die one. The bot in container 114 talks to it over your home network, so everything works from the same Discord bot under **`/mc`**.
+The Minecraft server runs in its **own container**, next to the 7 Days to Die one. The bot talks to it over your home network, so everything works from the same Discord bot under **`/mc`**.
 
 ### M1. Make the container (10 minutes)
 Run the **Minecraft setup script** in the **pve → Shell** (it's kept separately, not in this bot's repository). It asks a few questions (memory, IP address, Paper or vanilla, whitelist), creates the container, installs Java and Minecraft, and connects the bot by itself:
@@ -386,3 +387,47 @@ On the Minecraft container (`pct enter <id>`): `mcctl status | start | stop | re
 | Friends can't connect | Forward TCP 25565 to the container; check `/mc whitelist list`. |
 | Lag | Give it more memory: Proxmox → container → Resources, and `MEMORY_MB` in `/etc/minecraft/mcctl.conf` (about 1 GB less than the container), then `mcctl restart`. |
 
+---
+
+## Part N: Give the bot its own container
+The bot started out in the game's container (114). When you switch that off, the bot goes offline too. This moves it to a small container of its own (1 GB memory at most, 4 GB disk).
+
+### N1. Move it (5 minutes)
+Both containers must be running. In **Proxmox → pve → >_ Shell**:
+
+```bash
+wget -O /root/install.sh https://raw.githubusercontent.com/LordCookiies/oversalted/main/install.sh
+```
+```bash
+bash /root/install.sh --move
+```
+Press **Enter** at every question. The game keeps running and nobody is disconnected; the bot itself is away for about 10 seconds. If something goes wrong, the old bot simply keeps running.
+
+What moves: the token, channels, settings, player stats and the Minecraft connection. What stays in 114: the game, your world, and the world backups.
+
+### N2. What's new in Discord
+| Command | What it does |
+|---|---|
+| `/7dtd server off` 🔒 | Stops the game (saves the world) and switches its whole container off |
+| `/7dtd server start` 🔒 | Switches the container on when it's off, then starts the game |
+| `/mc server off` · `/mc server start` 🔒 | The same for Minecraft |
+| `/bot settings` | Shows both connections and which containers are on |
+
+When Proxmox itself restarts, it starts every container that has **Start at boot** on. Turn that off for the game you're not playing: Proxmox → the container → Options → Start at boot.
+
+### N3. Where things are now
+| What | Where |
+|---|---|
+| The bot's settings and log | The bot's container: `/opt/7dtd-discord/config.env`, `journalctl -u 7dtd-discord` |
+| `7dtd repair`, `scan`, `backup`, `restore` in a shell | Still in the game's container (114) |
+| Settings about the game's files (`SAVE_DIR`, `LOG_FILE`, `BACKUP_DIR`, `BACKUP_KEEP`, `START_CMD`…) | Container 114: `/opt/7dtd-discord/game.env` |
+| The shell channel | Now a shell in the **bot's** container |
+
+Where other parts of this guide say *container 114* for the bot's settings, use the bot's container.
+
+### N4. If something doesn't work
+| Problem | Fix |
+|---|---|
+| `/bot settings` says the container isn't linked | In the bot's container: `7dtd link` shows what's wrong |
+| The bot can't switch containers on/off | The same command shows what Proxmox answers |
+| You want the old situation back | `bash /root/install.sh --move-back` on the Proxmox host (both containers on) |

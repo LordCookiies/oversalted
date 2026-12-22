@@ -55,7 +55,9 @@ def game_pids():
 
 
 def game_process_running():
-    """True if a 7 Days to Die server process runs on this machine/container."""
+    """True if the 7 Days to Die server process runs (here, or in the game's own container)."""
+    if GAME:
+        return GAME.running
     return bool(game_pids())
 
 
@@ -85,6 +87,8 @@ def chown_tree(cfg, path):
 
 
 def find_server_config(cfg):
+    if GAME:
+        return GAME.get("config")
     for p in (cfg.server_config_file, os.path.join(cfg.server_dir, "serverconfig.xml") if cfg.server_dir else ""):
         if p and os.path.isfile(p):
             return p
@@ -93,6 +97,8 @@ def find_server_config(cfg):
 
 def xml_props(path):
     """All <property name=".." value=".."/> of serverconfig.xml (commented-out ones skipped)."""
+    if GAME:
+        return GAME.get("props", {})
     if not path:
         return {}
     try:
@@ -105,6 +111,8 @@ def xml_props(path):
 
 def find_save_dir(cfg, hint=None):
     """The folder of the world save (…/Saves/<World>/<GameName>), which holds Region/."""
+    if GAME:
+        return GAME.get("save")
     if cfg.save_dir:
         return cfg.save_dir
     if hint:
@@ -228,11 +236,15 @@ class RepairLock:
 # ---- backups
 
 def backup_folder(cfg):
+    if GAME:
+        return GAME.get("backup_folder", "")
     return cfg.backup_dir or os.path.join(APP_DIR, "world-backups")
 
 
 def list_backups(cfg):
     """Newest first: [{'path','name','time','size','tag','damaged'}]"""
+    if GAME:
+        return list(GAME.get("backups", []))
     folder = backup_folder(cfg)
     out = []
     try:
@@ -263,6 +275,8 @@ def list_backups(cfg):
 
 async def make_backup(cfg, save_dir, tag="", prune=True):
     """tar.gz of the whole save folder. -> backup dict"""
+    if GAME:
+        return await GAME.call("backup", tag=tag, prune=prune)
     folder = backup_folder(cfg)
     os.makedirs(folder, exist_ok=True)
     damaged, _ = scan_save(save_dir)
@@ -292,6 +306,13 @@ async def make_backup(cfg, save_dir, tag="", prune=True):
         prune_backups(cfg)
     return {"path": final, "name": name, "size": os.path.getsize(final), "damaged": sorted(damaged),
             "time": time.time(), "tag": tag}
+
+
+async def keep_backup(backup, keep):
+    if GAME:
+        await GAME.call("keep", name=backup["name"], keep=bool(keep))
+    else:
+        set_backup_keep(backup, keep)
 
 
 def set_backup_keep(backup, keep):

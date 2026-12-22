@@ -28,6 +28,10 @@ def register_commands(bot):
     async def need_server(inter):
         if bot.telnet.connected:
             return True
+        if GAME and GAME.off:
+            await inter.followup.send(embed=embed("\U0001F4A4 7 Days to Die is switched off", (
+                "Its container is off. An admin can start it with `/%s server start`.") % N, SLATE))
+            return False
         await inter.followup.send(embed=err_embed(
             "The server console is not reachable (is the server offline?).\nStart it with `/%s server start`." % N,
             "Server offline"))
