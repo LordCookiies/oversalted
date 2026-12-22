@@ -1,5 +1,5 @@
 # --------------------------------------------------------------------------- slash commands
-# Command groups: /7dtd (the game server), /bot (the bot itself), /help, /lol (League of Legends).
+# Command groups: /7dtd (the game server), /bot (the bot itself), /help, /mc (Minecraft).
 # Each area registers its own commands (files 6-9); the shared helpers live in the "kit" built here.
 
 
@@ -126,7 +126,6 @@ def register_commands(bot):
         set_channel=set_channel, missing_perms=missing_perms)
     register_7dtd(bot, k)
     register_bot(bot, k)
-    register_lol(bot, k)
     register_mc(bot, k)
     register_help(bot, k)     # last: it lists the commands registered above
 
@@ -134,7 +133,7 @@ def register_commands(bot):
 def register_help(bot, k):
     """/help: a start page and one page per game, with buttons. Everyone sees only what they can use."""
     N, B = k.N, k.B
-    H, MC, LC = bot.cfg.help_command, bot.cfg.mc_command, bot.cfg.lol_command
+    H, MC = bot.cfg.help_command, bot.cfg.mc_command
     EVERYONE, ADMIN, OWNER = "", " \U0001F512", " \U0001F451"
 
     # Both games have the same sections in the same order.
@@ -182,21 +181,6 @@ def register_help(bot, k):
                 (MC + " world difficulty", "Peaceful, easy, normal or hard"),
                 (MC + " world rule", "PvP, sleeping, death messages"),
                 (MC + " world save", "Save the world now")])], []))
-    if bot.cfg.lol_enabled:
-        PAGES.append(("lol", "⚔", "League of Legends", BLURPLE, [
-            ("\U0001F3B2 Play", EVERYONE, [
-                (LC + " random", "Get a random champion"),
-                (LC + " teams", "Split your voice channel into two teams"),
-                (LC + " champion", "Abilities, tips and builds"),
-                (LC + " item", "What an item does"),
-                (LC + " rotation", "This week's free champions"),
-                (LC + " patch", "The current patch")]),
-            ("\U0001F4CA Players", EVERYONE, [
-                (LC + " link", "Link your Riot account (do this first)"),
-                (LC + " profile", "Rank, best champions, recent games"),
-                (LC + " live", "Is someone in a game right now?"),
-                (LC + " leaderboard", "Ranking of everyone here")]),
-            ("\U0001F527 Manage", ADMIN, [(LC + " unlink-user", "Remove someone's Riot account")])]))
     PAGES.append(("bot", "\U0001F916", "Bot", SLATE, [
         ("\U0001F4CB See", ADMIN, [
             (B + " settings", "All settings and connections"),
@@ -244,7 +228,7 @@ def register_help(bot, k):
         have, out = help_commands(), []
         shown = {p for pg in PAGES for _, _, rows in pg[4] for text, _ in rows for p in paths_of(text)}
         sections = list(page[4])
-        root = {"7dtd": N, "mc": MC, "lol": LC, "bot": B}[page[0]]
+        root = {"7dtd": N, "mc": MC, "bot": B}[page[0]]
         forgotten = [p for p in have if p not in shown and p.split(" ")[0] == root]
         if forgotten:                  # a new command without its own line here is still listed
             sections.append(("➕ More", ADMIN, [(p, have[p]) for p in forgotten]))
@@ -265,8 +249,8 @@ def register_help(bot, k):
         return out
 
     def my_pages(user, guild):
-        if not bot.is_trusted(guild):  # a Discord server without the bot's owner: only the public commands exist there
-            return [p for p in PAGES if p[0] == "lol"] if not bot.cfg.allowed_guilds else []
+        if not bot.is_trusted(guild):  # a Discord server without the bot's owner
+            return []
         return [p for p in PAGES if page_fields(user, guild, p)]
 
     def state_of(key):
@@ -281,8 +265,6 @@ def register_help(bot, k):
             if key in CONSOLE:
                 c = N if key == "7dtd" else MC
                 text = "%s\nJoin: %s\nStats: %s" % (state_of(key), link(guild, c + " info"), link(guild, c + " stats"))
-            elif key == "lol":
-                text = "Random teams, champions, ranks and live games"
             else:
                 text = "Settings, permissions and updates"
             e.add_field(name="%s %s" % (emoji, label), value=text, inline=key in CONSOLE)

@@ -674,16 +674,16 @@ class Bridge(discord.Client):
                     self._global_names = set()
             owned = self.owned_commands()
             mine = []
-            # outside the allowed servers: nothing at all (or only /lol and /help when no list is set)
-            public = set() if self.cfg.allowed_guilds else {self.cfg.help_command, self.cfg.lol_command}
             home = self.is_trusted(guild)
-            if not home:     # remove game/bot commands we may have added here before
+            # remove commands we added before: all of them where the bot has no business, else those that no longer exist
+            now = {c.name for c in self.tree.get_commands()} if home else set()
+            if not only_if_missing or not home:
                 for c in list(existing):
-                    if c.get("name") in owned and c.get("name") not in public:
+                    if c.get("name") in owned and c.get("name") not in now:
                         await self.http.delete_guild_command(self.application_id, guild.id, c["id"])
                         names.discard(c.get("name"))
             for command in self.tree.get_commands():
-                if not home and command.name not in public:
+                if not home:
                     continue
                 if command.name not in owned and (command.name in names or command.name in self._global_names):
                     if (guild.id, command.name) not in self._warned:
@@ -698,7 +698,7 @@ class Bridge(discord.Client):
                 mine.append(command)
             self.command_ids[guild.id] = {c.name: ids[c.name] for c in mine if ids.get(c.name)}   # for clickable commands
             if only_if_missing and all(c.name in names for c in mine):
-                return
+                return True
             for command in mine:
                 made = await self.http.upsert_guild_command(self.application_id, guild.id, command.to_dict(self.tree))
                 if made and made.get("id"):
@@ -706,8 +706,10 @@ class Bridge(discord.Client):
             if not owned.issuperset(c.name for c in mine):
                 self.save_owned(owned | {c.name for c in mine})
             log.info("Slash commands (%s) registered in %s", " ".join("/" + c.name for c in mine), guild.name)
+            return True
         except Exception:
             log.exception("Could not register slash commands in %s", guild.name)
+            return False
 
     async def command_watchdog(self):
         """Register commands at start, then re-add them if something removed them."""
@@ -715,10 +717,14 @@ class Bridge(discord.Client):
         self.find_home_guild()
         first = True
         while not self.is_closed():
+            done = True
             for guild in list(self.guilds):
                 if first:
                     await self.auto_trust(guild)
-                await self.sync_guild(guild, only_if_missing=not first)
+                done = await self.sync_guild(guild, only_if_missing=not first) and done
+            gone = self.owned_commands() - {c.name for c in self.tree.get_commands()}
+            if first and done and gone:      # removed everywhere: those names aren't ours any more
+                self.save_owned(self.owned_commands() - gone)
             first = False
             await asyncio.sleep(600)
 
@@ -1156,8 +1162,7 @@ class Bridge(discord.Client):
     async def check_guild(self, inter):
         """Second lock (the commands aren't even registered there): game and bot commands only in the home server."""
         root = inter.command.root_parent or inter.command if inter.command else None
-        public = () if self.cfg.allowed_guilds else (self.cfg.help_command, self.cfg.lol_command)
-        if root is None or root.name in public or self.is_trusted(inter.guild):
+        if root is None or self.is_trusted(inter.guild):
             return True
         if inter.user.id in self.owner_ids and not self.cfg.allowed_guilds:
             return True

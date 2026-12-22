@@ -12,7 +12,6 @@ Manage your 7 Days to Die dedicated server from Discord:
 - **Claude** (optional): `/7dtd diagnose` explains what's wrong.
 - **Minecraft** (`/mc`): a Minecraft Java server in its own container: console, two-way chat, joins and deaths, start/stop, whitelist, backups, updates and stats (SETUP-GUIDE.md, Part M).
 - **Its own container** (optional): the bot stays online while a game's container is off, and can switch the containers on and off (`bash install.sh --move`; SETUP-GUIDE.md, Part N).
-- **League of Legends** (`/lol`): champion and item info, random teams for custom games with a Reroll button, and with a Riot API key: profiles, live games, free rotation and a server leaderboard.
 - **Built for big servers**: cooldowns, caching, a chat spam limit and friendly error messages.
 - **Help menu**: `/help` has one page per game with buttons, shows only what you can use, and its commands are clickable.
 - **Commands**: game server commands under `/7dtd`, general ones under `/bot` (`/bot settings`, `/bot update`, …).

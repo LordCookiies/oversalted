@@ -45,8 +45,8 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.11.0"
-CHANGELOG = "## 2.11.0\n**A new `/help`**\n- One page per game, with buttons: **7 Days to Die**, **Minecraft**, **League of Legends** and **Bot**. No more long menu.\n- Both games have the same layout, so you always know where to look.\n- You only see the commands you can use yourself. Players don't see admin commands any more.\n- Click a command to use it. No typing needed.\n- The start page shows which servers are online.\n\n## 2.10.0\n**Minecraft catches up with 7 Days to Die**\n- **`/mc stats`** is now a full card, from the game's own statistics (also from before the bot was there): time played, mobs killed, deaths, blocks mined, diamonds, distance, advancements, nemesis, badges and a fun fact.\n- **`/mc top`** has 12 leaderboards: time, mobs, deaths, mobs per death, blocks mined, diamonds, distance, advancements, player kills, fish, chat and sessions.\n- **`/mc world`** for admins: `difficulty`, `rule` (PvP, how many players must sleep, death messages) and `save`.\n- **No cheats**: `/mc time` and `/mc weather` are gone.\n- **World backups are uploaded** to the Minecraft backup channel when they fit, like those of 7 Days to Die.\n- The Minecraft info display shows totals of the whole world, and the status line has more Minecraft facts.\n- `/help` has separate Minecraft pages, and a list of handy console commands.\n- When Minecraft refuses a command, the bot now says so instead of showing a green check mark.\n\n## 2.9.1\n- `/bot changelog` now shows the newest update to **everyone** in the channel where you type it.\n- In other Discord servers (like a friend's), updates are posted in the **chat** channel instead of the console channel. Pick another one there with `/bot changelog channel:`.\n\n## 2.9.0\n- **The bot can have its own container**, so it stays online when you switch a game's container off. On the Proxmox host: `bash install.sh --move` (undo: `--move-back`). Settings, channels, stats and the Minecraft connection move along; the world and its backups stay with the game. The old bot is only switched off after the new one has been checked, and comes back by itself if the new one doesn't get online.\n  - Everything under `/7dtd` keeps working: live console, chat, backups (also the uploads), repair, restore, updates and diagnose. A small helper next to the game does the work there. The bot reaches it with an SSH key that can start only that helper; the game console goes through the same connection, so no settings of the game change.\n  - A repair, restore or backup that is running finishes even when the bot restarts or the connection drops.\n- **Switch the containers on and off from Discord**: `/7dtd server off` and `/mc server off` stop the game, save the world and shut the container down (frees its memory); `start` switches it on again. The bot gets a Proxmox key that can only do this, for these containers only.\n- **What's new, in Discord**: after every bot update the bot posts the changelog, in the console channel or in a channel you pick with `/bot changelog channel:`. `/bot changelog` shows it any time.\n- While 7 Days to Die is switched off there are no warnings or failed backups, the info display says *Switched off*, and the status line shows other facts (also when the game is stopped while Minecraft is running).\n- `7dtd link` in the bot's container checks the connections. `/bot settings` shows them too.\n- The installer picks the container template for this computer's processor (it could pick ARM on a normal PC).\n\n## 2.8.0\n- **Minecraft** under `/mc`: the same bot now also manages a Minecraft Java server (Paper or vanilla) that runs in its **own** container. The bot reaches it over the network: RCON for commands, the server list ping for status, and an SSH key that may only run the server's `mcctl` tool (no shell).\n  - Channels per Discord server: `/mc setup console` (live log; admins type Minecraft commands), `chat` (chat, joins, leaves, deaths, advancements, both ways), `info` (live display: address, version, players, whitelist, top players) and `backups`.\n  - `/mc status`, `players`, `info`, `stats`, `top` for everyone; `/mc server start|stop|restart` (warns players first), `cmd`, `announce`, `kick`, `ban`, `unban`, `whitelist add|remove|list|on|off`, `time`, `weather`, `update`, `diagnose` (with Claude) for admins; `/mc op` for Administrators.\n  - Backups every 6 hours (when someone played), `/mc backup now|list|keep`, and `/mc backup restore` for the server owner (always makes a safety backup first).\n  - Says when the Minecraft server is starting, ready, stopped or crashed, and warns when it takes long to start.\n  - Minecraft facts in the bot's status line, Minecraft in `/help` and `/bot settings`.\n- The installer adds the SSH client the bot needs for this.\n- Setting it up: see SETUP-GUIDE.md, Part M. The Minecraft server itself is installed by a separate script, not by this bot.\n\n## 2.7.0\n- **`/7dtd stats`**: a player's stats card. Zombie kills (and rank), deaths and kills per death, time played, level and score, distance travelled, longest session, PvP kills, nemesis and favourite victim, blood moon time and deaths, height records, chat messages, a survivor title, badges and a random fun fact. Without a name it shows you, if your Discord name matches your game name.\n- **`/7dtd top`**: leaderboards for zombie kills, time played, deaths, kills per death, distance, level, player kills, blood moon time and chat messages.\n- The bot now also records distance travelled, PvP kills, score, height records, night and blood moon play time, chat messages and who killed whom. These start counting from this version; kills, deaths, level and play time keep their history.\n\n## 2.6.1\n- `ALLOWED_GUILD_IDS`: the only Discord servers the bot works in. Every one of them gets all commands, each with its own setup; any other server gets nothing (the bot doesn't leave it, so a bot sharing the token keeps working).\n- `OWNER_IDS`: Discord user IDs that always have owner rights in those servers.\n- Each server can have its own shell channel (`/bot shell`); output goes back to the channel the command came from.\n- Backup files are uploaded in every server's backups channel.\n\n## 2.6.0\n- **The bot works fully in more than one Discord server, each with its own setup.** No buttons:\n  - In every server you (the bot's owner) are a member of, all commands work. Each server has its **own** console, chat, info and backups channels and its **own** admin role (`/7dtd setup …`, `/bot admin-role` in that server). Settings of other servers are kept in `guilds.json`; the home server's stay in `config.env`.\n  - The owner or an Administrator of such a server can set up its channels and admin role. Things that affect everything (shell, restoring backups, `/bot update`, the status line, the server address) stay with you.\n  - Game chat, server messages and the info display go to every server; what people type in a server's chat channel goes to the game.\n  - Backup files are only uploaded in the home server; other servers get the report.\n  - Servers you're not in only get `/lol` and `/help`.\n- Removed the \"Make this the home server\" and \"Turn on all commands here\" buttons and `/bot trust-server`.\n\n## 2.5.3\n- Use the bot fully in more than one Discord server. In another server, the bot's owner types `/help` and presses **Turn on all commands here** (undo: `/bot trust-server trusted:False`). Your home server keeps working exactly as before.\n  - Players there get the player commands, people with *Manage Server* there get the admin commands.\n  - Setup, restoring backups, `/bot` and the shell stay with the bot's owner only.\n  - Each channel (console, chat, info, backups, shell) can be in either server: run its `/7dtd setup …` in the server where you want it.\n- Replaces the \"Make this the home server\" button from 2.5.2.\n- `/help` shows channels from another server as text, and hides the shell channel from people who can't use it.\n\n## 2.5.2\n- `/help` in a server that isn't the bot's home now only shows the League commands, also for the bot's owner (it showed the home server's channels).\n- Moving to another Discord server: in that server, `/help` gives the bot's owner a **Make this the home server** button. The game and bot commands move there and leave the old server; the old channels and admin role are forgotten, so you pick them again with `/7dtd setup`.\n\n## 2.5.1\n- **Safe to add the bot to other Discord servers.** Your server is now the bot's home server (`HOME_GUILD_ID`, found by itself). In any other server the bot only has `/lol` and `/help`; owners and admins there get **no** control over the game server, backups or the shell.\n- `/lol leaderboard` shows only the people who linked in that server.\n- An empty `/lol link` now explains how to link instead of unlinking you. To unlink: `/lol link unlink:True`.\n\n## 2.5.0\n- **League of Legends** commands under `/lol`:\n  - `/lol champion` (abilities with cooldowns, tips, how to play against it, build links), `/lol item`, `/lol patch`, `/lol random` (random champion, by class, with a lane).\n  - `/lol teams`: splits everyone in your voice channel (or a list of names) into two random teams, with random lanes and champions if you want, and a **Reroll** button.\n  - With a free Riot API key: `/lol link` your Riot ID, `/lol profile` (rank, best champions, last games), `/lol live` (who's in the game right now), `/lol rotation` (free champions), `/lol leaderboard` (everyone who linked, by Solo/Duo rank).\n- Ready for a big server:\n  - Cooldowns on the heavier commands, and server info is cached for a few seconds, so 100 people can't flood the game console.\n  - Discord → game chat: at most 5 messages per 15 seconds per person (⏳ = too fast), game colour codes are removed, long names and messages are cut short.\n  - A command that fails now gives a clear message instead of \"The application did not respond\".\n  - `/bot` is only shown to people with *Manage Server*.\n- Code split into smaller files (no changes in behaviour).\n\n## 2.4.0\n- `/7dtd backup restore` can now fix a broken world with a backup you pick: **only the damaged map parts** (the rest of the world keeps all progress since the backup, the default) or **the whole world**. It checks first and only stops the server when there is something to fix. A whole-world restore of a backup that is itself damaged is refused.\n- `/7dtd backup keep`: keep a known-good backup forever, so it's never cleaned up.\n- Backups show when they were made and whether they're ✅ clean or ⚠ damaged; 📌 marks kept ones.\n- Automatic world backups now run every 6 hours, also when nobody played (`BACKUP_ONLY_WHEN_PLAYED=true` for the old behaviour).\n- In the container's shell: `7dtd backups` and `7dtd restore <backup|newest> [--whole-world]`.\n- The bot notices a server restart even when the game rewrites its log file under the same name.\n\n## 2.3.0\n- Only the game server commands still start with `/7dtd`. General bot commands moved out, so the bot can do other things later:\n  - `/help` (was `/7dtd help`): every command of the bot, by category.\n  - `/bot update` (was `/7dtd bot-update`), `/bot settings` (was `/7dtd setup show`), `/bot status-line` (was `/7dtd setup status`).\n  - `/bot shell`, `/bot shell-user`, `/bot admin-role` (were under `/7dtd setup`).\n- If another program on the same bot already has a `/help` or `/bot` command, the bot leaves it alone and tells you in the console channel.\n\n## 2.2.0\n- New `/7dtd help`: an overview with categories and a menu to browse them (Server info, Fun, Players & chat, Server control, Fix & backups, Setup, Game console commands, Channels & automatic). It shows which commands you may use, and `category:` jumps straight to one.\n- The bot's status in the member list now shows a new server fact or stat every hour (players online, blood moon, top zombie slayer, total kills…), and the server state when it's offline, starting or stuck.\n- `/7dtd setup status`: turn the status facts on or off and choose how often they change.\n\n## 2.1.0\n- The bot watches the game's log: it says when the server is starting, when players can join, and warns when it gets stuck while loading.\n- `/7dtd repair` (and `7dtd repair` in the container's shell): finds damaged world files, restores them from backups (or resets those areas only if you allow it), restarts the server and checks it loads.\n- Stuck because of damaged world files? The bot fixes it by itself when the backups have good copies.\n- Automatic world backups every 6 hours (when someone played), before game updates and before repairs. `/7dtd backup now|list|restore`. Posted in a backups channel, with the file when it fits Discord's limit.\n- Live info display (`/7dtd setup info`): address, port, password, players, day, blood moon, uptime, top zombie slayers and rotating facts. `/7dtd info` shows it to you.\n- `/7dtd diagnose`: checks the server; with an Anthropic API key, Claude explains what's wrong and how to fix it.\n- The game service now saves the world before it stops (also when the container shuts down) and restarts after a crash.\n- Disk-almost-full warning. `/7dtd bot-update` also accepts an uploaded `install.sh`.\n- Uninstalling keeps the world backups.\n\n## 2.0.0\n- The bot now updates itself: new versions install automatically (`/7dtd bot-update` to do it by hand).\n- If a new version doesn't start, the previous one is put back automatically.\n- `/7dtd update`: update the game server to the newest 7 Days to Die version from Discord.\n- `/7dtd help`, colour-coded embeds for console, chat and shell.\n- Start/stop/restart, kick/ban, fun commands, channel setup from Discord, shell channel.\n"      # filled in by build.sh with the newest entries of CHANGELOG.md
+BOT_VERSION = "2.12.0"
+CHANGELOG = "## 2.12.0\n- **The League of Legends commands are gone** (`/lol`): nobody used them. The bot is now only about your servers.\n- Commands that no longer exist are removed from Discord too, so they don't stay in the list.\n\n## 2.11.0\n**A new `/help`**\n- One page per game, with buttons: **7 Days to Die**, **Minecraft**, **League of Legends** and **Bot**. No more long menu.\n- Both games have the same layout, so you always know where to look.\n- You only see the commands you can use yourself. Players don't see admin commands any more.\n- Click a command to use it. No typing needed.\n- The start page shows which servers are online.\n\n## 2.10.0\n**Minecraft catches up with 7 Days to Die**\n- **`/mc stats`** is now a full card, from the game's own statistics (also from before the bot was there): time played, mobs killed, deaths, blocks mined, diamonds, distance, advancements, nemesis, badges and a fun fact.\n- **`/mc top`** has 12 leaderboards: time, mobs, deaths, mobs per death, blocks mined, diamonds, distance, advancements, player kills, fish, chat and sessions.\n- **`/mc world`** for admins: `difficulty`, `rule` (PvP, how many players must sleep, death messages) and `save`.\n- **No cheats**: `/mc time` and `/mc weather` are gone.\n- **World backups are uploaded** to the Minecraft backup channel when they fit, like those of 7 Days to Die.\n- The Minecraft info display shows totals of the whole world, and the status line has more Minecraft facts.\n- `/help` has separate Minecraft pages, and a list of handy console commands.\n- When Minecraft refuses a command, the bot now says so instead of showing a green check mark.\n\n## 2.9.1\n- `/bot changelog` now shows the newest update to **everyone** in the channel where you type it.\n- In other Discord servers (like a friend's), updates are posted in the **chat** channel instead of the console channel. Pick another one there with `/bot changelog channel:`.\n\n## 2.9.0\n- **The bot can have its own container**, so it stays online when you switch a game's container off. On the Proxmox host: `bash install.sh --move` (undo: `--move-back`). Settings, channels, stats and the Minecraft connection move along; the world and its backups stay with the game. The old bot is only switched off after the new one has been checked, and comes back by itself if the new one doesn't get online.\n  - Everything under `/7dtd` keeps working: live console, chat, backups (also the uploads), repair, restore, updates and diagnose. A small helper next to the game does the work there. The bot reaches it with an SSH key that can start only that helper; the game console goes through the same connection, so no settings of the game change.\n  - A repair, restore or backup that is running finishes even when the bot restarts or the connection drops.\n- **Switch the containers on and off from Discord**: `/7dtd server off` and `/mc server off` stop the game, save the world and shut the container down (frees its memory); `start` switches it on again. The bot gets a Proxmox key that can only do this, for these containers only.\n- **What's new, in Discord**: after every bot update the bot posts the changelog, in the console channel or in a channel you pick with `/bot changelog channel:`. `/bot changelog` shows it any time.\n- While 7 Days to Die is switched off there are no warnings or failed backups, the info display says *Switched off*, and the status line shows other facts (also when the game is stopped while Minecraft is running).\n- `7dtd link` in the bot's container checks the connections. `/bot settings` shows them too.\n- The installer picks the container template for this computer's processor (it could pick ARM on a normal PC).\n\n## 2.8.0\n- **Minecraft** under `/mc`: the same bot now also manages a Minecraft Java server (Paper or vanilla) that runs in its **own** container. The bot reaches it over the network: RCON for commands, the server list ping for status, and an SSH key that may only run the server's `mcctl` tool (no shell).\n  - Channels per Discord server: `/mc setup console` (live log; admins type Minecraft commands), `chat` (chat, joins, leaves, deaths, advancements, both ways), `info` (live display: address, version, players, whitelist, top players) and `backups`.\n  - `/mc status`, `players`, `info`, `stats`, `top` for everyone; `/mc server start|stop|restart` (warns players first), `cmd`, `announce`, `kick`, `ban`, `unban`, `whitelist add|remove|list|on|off`, `time`, `weather`, `update`, `diagnose` (with Claude) for admins; `/mc op` for Administrators.\n  - Backups every 6 hours (when someone played), `/mc backup now|list|keep`, and `/mc backup restore` for the server owner (always makes a safety backup first).\n  - Says when the Minecraft server is starting, ready, stopped or crashed, and warns when it takes long to start.\n  - Minecraft facts in the bot's status line, Minecraft in `/help` and `/bot settings`.\n- The installer adds the SSH client the bot needs for this.\n- Setting it up: see SETUP-GUIDE.md, Part M. The Minecraft server itself is installed by a separate script, not by this bot.\n\n## 2.7.0\n- **`/7dtd stats`**: a player's stats card. Zombie kills (and rank), deaths and kills per death, time played, level and score, distance travelled, longest session, PvP kills, nemesis and favourite victim, blood moon time and deaths, height records, chat messages, a survivor title, badges and a random fun fact. Without a name it shows you, if your Discord name matches your game name.\n- **`/7dtd top`**: leaderboards for zombie kills, time played, deaths, kills per death, distance, level, player kills, blood moon time and chat messages.\n- The bot now also records distance travelled, PvP kills, score, height records, night and blood moon play time, chat messages and who killed whom. These start counting from this version; kills, deaths, level and play time keep their history.\n\n## 2.6.1\n- `ALLOWED_GUILD_IDS`: the only Discord servers the bot works in. Every one of them gets all commands, each with its own setup; any other server gets nothing (the bot doesn't leave it, so a bot sharing the token keeps working).\n- `OWNER_IDS`: Discord user IDs that always have owner rights in those servers.\n- Each server can have its own shell channel (`/bot shell`); output goes back to the channel the command came from.\n- Backup files are uploaded in every server's backups channel.\n\n## 2.6.0\n- **The bot works fully in more than one Discord server, each with its own setup.** No buttons:\n  - In every server you (the bot's owner) are a member of, all commands work. Each server has its **own** console, chat, info and backups channels and its **own** admin role (`/7dtd setup …`, `/bot admin-role` in that server). Settings of other servers are kept in `guilds.json`; the home server's stay in `config.env`.\n  - The owner or an Administrator of such a server can set up its channels and admin role. Things that affect everything (shell, restoring backups, `/bot update`, the status line, the server address) stay with you.\n  - Game chat, server messages and the info display go to every server; what people type in a server's chat channel goes to the game.\n  - Backup files are only uploaded in the home server; other servers get the report.\n  - Servers you're not in only get `/lol` and `/help`.\n- Removed the \"Make this the home server\" and \"Turn on all commands here\" buttons and `/bot trust-server`.\n\n## 2.5.3\n- Use the bot fully in more than one Discord server. In another server, the bot's owner types `/help` and presses **Turn on all commands here** (undo: `/bot trust-server trusted:False`). Your home server keeps working exactly as before.\n  - Players there get the player commands, people with *Manage Server* there get the admin commands.\n  - Setup, restoring backups, `/bot` and the shell stay with the bot's owner only.\n  - Each channel (console, chat, info, backups, shell) can be in either server: run its `/7dtd setup …` in the server where you want it.\n- Replaces the \"Make this the home server\" button from 2.5.2.\n- `/help` shows channels from another server as text, and hides the shell channel from people who can't use it.\n\n## 2.5.2\n- `/help` in a server that isn't the bot's home now only shows the League commands, also for the bot's owner (it showed the home server's channels).\n- Moving to another Discord server: in that server, `/help` gives the bot's owner a **Make this the home server** button. The game and bot commands move there and leave the old server; the old channels and admin role are forgotten, so you pick them again with `/7dtd setup`.\n\n## 2.5.1\n- **Safe to add the bot to other Discord servers.** Your server is now the bot's home server (`HOME_GUILD_ID`, found by itself). In any other server the bot only has `/lol` and `/help`; owners and admins there get **no** control over the game server, backups or the shell.\n- `/lol leaderboard` shows only the people who linked in that server.\n- An empty `/lol link` now explains how to link instead of unlinking you. To unlink: `/lol link unlink:True`.\n\n## 2.5.0\n- **League of Legends** commands under `/lol`:\n  - `/lol champion` (abilities with cooldowns, tips, how to play against it, build links), `/lol item`, `/lol patch`, `/lol random` (random champion, by class, with a lane).\n  - `/lol teams`: splits everyone in your voice channel (or a list of names) into two random teams, with random lanes and champions if you want, and a **Reroll** button.\n  - With a free Riot API key: `/lol link` your Riot ID, `/lol profile` (rank, best champions, last games), `/lol live` (who's in the game right now), `/lol rotation` (free champions), `/lol leaderboard` (everyone who linked, by Solo/Duo rank).\n- Ready for a big server:\n  - Cooldowns on the heavier commands, and server info is cached for a few seconds, so 100 people can't flood the game console.\n  - Discord → game chat: at most 5 messages per 15 seconds per person (⏳ = too fast), game colour codes are removed, long names and messages are cut short.\n  - A command that fails now gives a clear message instead of \"The application did not respond\".\n  - `/bot` is only shown to people with *Manage Server*.\n- Code split into smaller files (no changes in behaviour).\n\n## 2.4.0\n- `/7dtd backup restore` can now fix a broken world with a backup you pick: **only the damaged map parts** (the rest of the world keeps all progress since the backup, the default) or **the whole world**. It checks first and only stops the server when there is something to fix. A whole-world restore of a backup that is itself damaged is refused.\n- `/7dtd backup keep`: keep a known-good backup forever, so it's never cleaned up.\n- Backups show when they were made and whether they're ✅ clean or ⚠ damaged; 📌 marks kept ones.\n- Automatic world backups now run every 6 hours, also when nobody played (`BACKUP_ONLY_WHEN_PLAYED=true` for the old behaviour).\n- In the container's shell: `7dtd backups` and `7dtd restore <backup|newest> [--whole-world]`.\n- The bot notices a server restart even when the game rewrites its log file under the same name.\n\n## 2.3.0\n- Only the game server commands still start with `/7dtd`. General bot commands moved out, so the bot can do other things later:\n  - `/help` (was `/7dtd help`): every command of the bot, by category.\n  - `/bot update` (was `/7dtd bot-update`), `/bot settings` (was `/7dtd setup show`), `/bot status-line` (was `/7dtd setup status`).\n  - `/bot shell`, `/bot shell-user`, `/bot admin-role` (were under `/7dtd setup`).\n- If another program on the same bot already has a `/help` or `/bot` command, the bot leaves it alone and tells you in the console channel.\n\n## 2.2.0\n- New `/7dtd help`: an overview with categories and a menu to browse them (Server info, Fun, Players & chat, Server control, Fix & backups, Setup, Game console commands, Channels & automatic). It shows which commands you may use, and `category:` jumps straight to one.\n- The bot's status in the member list now shows a new server fact or stat every hour (players online, blood moon, top zombie slayer, total kills…), and the server state when it's offline, starting or stuck.\n- `/7dtd setup status`: turn the status facts on or off and choose how often they change.\n\n## 2.1.0\n- The bot watches the game's log: it says when the server is starting, when players can join, and warns when it gets stuck while loading.\n- `/7dtd repair` (and `7dtd repair` in the container's shell): finds damaged world files, restores them from backups (or resets those areas only if you allow it), restarts the server and checks it loads.\n- Stuck because of damaged world files? The bot fixes it by itself when the backups have good copies.\n- Automatic world backups every 6 hours (when someone played), before game updates and before repairs. `/7dtd backup now|list|restore`. Posted in a backups channel, with the file when it fits Discord's limit.\n- Live info display (`/7dtd setup info`): address, port, password, players, day, blood moon, uptime, top zombie slayers and rotating facts. `/7dtd info` shows it to you.\n- `/7dtd diagnose`: checks the server; with an Anthropic API key, Claude explains what's wrong and how to fix it.\n- The game service now saves the world before it stops (also when the container shuts down) and restarts after a crash.\n- Disk-almost-full warning. `/7dtd bot-update` also accepts an uploaded `install.sh`.\n- Uninstalling keeps the world backups.\n\n## 2.0.0\n- The bot now updates itself: new versions install automatically (`/7dtd bot-update` to do it by hand).\n- If a new version doesn't start, the previous one is put back automatically.\n- `/7dtd update`: update the game server to the newest 7 Days to Die version from Discord.\n- `/7dtd help`, colour-coded embeds for console, chat and shell.\n- Start/stop/restart, kick/ban, fun commands, channel setup from Discord, shell channel.\n"      # filled in by build.sh with the newest entries of CHANGELOG.md
 
 # --------------------------------------------------------------------------- config
 
@@ -82,7 +82,7 @@ class Config:
         self.shell_channel = get_int("SHELL_CHANNEL_ID")
         self.changelog_channel = get_int("CHANGELOG_CHANNEL_ID")   # what's new after a bot update; 0 = see changelog_channel_id()
         self.admin_role = get_int("ADMIN_ROLE_ID")
-        # The Discord server this bot belongs to. Other servers only get the public commands (/lol, /help)
+        # The Discord server this bot belongs to. Other servers get no commands
         self.home_guild = get_int("HOME_GUILD_ID")
         # Other Discord servers where ALL commands work (their admins get admin commands, never owner ones)
         self.trusted_guilds = {int(x) for x in re.findall(r"\d+", get("TRUSTED_GUILD_IDS"))}
@@ -175,13 +175,6 @@ class Config:
         # the bot's status line in the member list: a new server fact or stat every STATUS_MINUTES
         self.status_facts = get_bool("STATUS_FACTS", True)
         self.status_minutes = max(5.0, get_float("STATUS_MINUTES", 60))
-        # League of Legends (/lol). Champion/item/team commands work without a key; profiles, ranks and live
-        # games need a Riot API key from developer.riotgames.com
-        self.lol_enabled = get_bool("LOL_ENABLED", True)
-        self.lol_command = get("LOL_COMMAND", "lol").lower()
-        self.riot_key = get("RIOT_API_KEY")
-        self.lol_region = get("LOL_REGION", "euw1").lower()
-        self.lol_language = get("LOL_LANGUAGE", "en_US")
         # Minecraft (/mc): a Minecraft Java server on another container/machine. Empty MC_HOST = no /mc commands
         self.mc_host = get("MC_HOST")
         self.mc_enabled = bool(self.mc_host) and get_bool("MC_ENABLED", True)
@@ -2822,16 +2815,16 @@ class Bridge(discord.Client):
                     self._global_names = set()
             owned = self.owned_commands()
             mine = []
-            # outside the allowed servers: nothing at all (or only /lol and /help when no list is set)
-            public = set() if self.cfg.allowed_guilds else {self.cfg.help_command, self.cfg.lol_command}
             home = self.is_trusted(guild)
-            if not home:     # remove game/bot commands we may have added here before
+            # remove commands we added before: all of them where the bot has no business, else those that no longer exist
+            now = {c.name for c in self.tree.get_commands()} if home else set()
+            if not only_if_missing or not home:
                 for c in list(existing):
-                    if c.get("name") in owned and c.get("name") not in public:
+                    if c.get("name") in owned and c.get("name") not in now:
                         await self.http.delete_guild_command(self.application_id, guild.id, c["id"])
                         names.discard(c.get("name"))
             for command in self.tree.get_commands():
-                if not home and command.name not in public:
+                if not home:
                     continue
                 if command.name not in owned and (command.name in names or command.name in self._global_names):
                     if (guild.id, command.name) not in self._warned:
@@ -2846,7 +2839,7 @@ class Bridge(discord.Client):
                 mine.append(command)
             self.command_ids[guild.id] = {c.name: ids[c.name] for c in mine if ids.get(c.name)}   # for clickable commands
             if only_if_missing and all(c.name in names for c in mine):
-                return
+                return True
             for command in mine:
                 made = await self.http.upsert_guild_command(self.application_id, guild.id, command.to_dict(self.tree))
                 if made and made.get("id"):
@@ -2854,8 +2847,10 @@ class Bridge(discord.Client):
             if not owned.issuperset(c.name for c in mine):
                 self.save_owned(owned | {c.name for c in mine})
             log.info("Slash commands (%s) registered in %s", " ".join("/" + c.name for c in mine), guild.name)
+            return True
         except Exception:
             log.exception("Could not register slash commands in %s", guild.name)
+            return False
 
     async def command_watchdog(self):
         """Register commands at start, then re-add them if something removed them."""
@@ -2863,10 +2858,14 @@ class Bridge(discord.Client):
         self.find_home_guild()
         first = True
         while not self.is_closed():
+            done = True
             for guild in list(self.guilds):
                 if first:
                     await self.auto_trust(guild)
-                await self.sync_guild(guild, only_if_missing=not first)
+                done = await self.sync_guild(guild, only_if_missing=not first) and done
+            gone = self.owned_commands() - {c.name for c in self.tree.get_commands()}
+            if first and done and gone:      # removed everywhere: those names aren't ours any more
+                self.save_owned(self.owned_commands() - gone)
             first = False
             await asyncio.sleep(600)
 
@@ -3304,8 +3303,7 @@ class Bridge(discord.Client):
     async def check_guild(self, inter):
         """Second lock (the commands aren't even registered there): game and bot commands only in the home server."""
         root = inter.command.root_parent or inter.command if inter.command else None
-        public = () if self.cfg.allowed_guilds else (self.cfg.help_command, self.cfg.lol_command)
-        if root is None or root.name in public or self.is_trusted(inter.guild):
+        if root is None or self.is_trusted(inter.guild):
             return True
         if inter.user.id in self.owner_ids and not self.cfg.allowed_guilds:
             return True
@@ -4257,7 +4255,7 @@ def shell_help_embed():
         "• Each result shows **✔ exit 0** (success) or **✖ exit N** and the current folder"
     ) % getpass.getuser())
 # --------------------------------------------------------------------------- slash commands
-# Command groups: /7dtd (the game server), /bot (the bot itself), /help, /lol (League of Legends).
+# Command groups: /7dtd (the game server), /bot (the bot itself), /help, /mc (Minecraft).
 # Each area registers its own commands (files 6-9); the shared helpers live in the "kit" built here.
 
 
@@ -4384,7 +4382,6 @@ def register_commands(bot):
         set_channel=set_channel, missing_perms=missing_perms)
     register_7dtd(bot, k)
     register_bot(bot, k)
-    register_lol(bot, k)
     register_mc(bot, k)
     register_help(bot, k)     # last: it lists the commands registered above
 
@@ -4392,7 +4389,7 @@ def register_commands(bot):
 def register_help(bot, k):
     """/help: a start page and one page per game, with buttons. Everyone sees only what they can use."""
     N, B = k.N, k.B
-    H, MC, LC = bot.cfg.help_command, bot.cfg.mc_command, bot.cfg.lol_command
+    H, MC = bot.cfg.help_command, bot.cfg.mc_command
     EVERYONE, ADMIN, OWNER = "", " \U0001F512", " \U0001F451"
 
     # Both games have the same sections in the same order.
@@ -4440,21 +4437,6 @@ def register_help(bot, k):
                 (MC + " world difficulty", "Peaceful, easy, normal or hard"),
                 (MC + " world rule", "PvP, sleeping, death messages"),
                 (MC + " world save", "Save the world now")])], []))
-    if bot.cfg.lol_enabled:
-        PAGES.append(("lol", "⚔", "League of Legends", BLURPLE, [
-            ("\U0001F3B2 Play", EVERYONE, [
-                (LC + " random", "Get a random champion"),
-                (LC + " teams", "Split your voice channel into two teams"),
-                (LC + " champion", "Abilities, tips and builds"),
-                (LC + " item", "What an item does"),
-                (LC + " rotation", "This week's free champions"),
-                (LC + " patch", "The current patch")]),
-            ("\U0001F4CA Players", EVERYONE, [
-                (LC + " link", "Link your Riot account (do this first)"),
-                (LC + " profile", "Rank, best champions, recent games"),
-                (LC + " live", "Is someone in a game right now?"),
-                (LC + " leaderboard", "Ranking of everyone here")]),
-            ("\U0001F527 Manage", ADMIN, [(LC + " unlink-user", "Remove someone's Riot account")])]))
     PAGES.append(("bot", "\U0001F916", "Bot", SLATE, [
         ("\U0001F4CB See", ADMIN, [
             (B + " settings", "All settings and connections"),
@@ -4502,7 +4484,7 @@ def register_help(bot, k):
         have, out = help_commands(), []
         shown = {p for pg in PAGES for _, _, rows in pg[4] for text, _ in rows for p in paths_of(text)}
         sections = list(page[4])
-        root = {"7dtd": N, "mc": MC, "lol": LC, "bot": B}[page[0]]
+        root = {"7dtd": N, "mc": MC, "bot": B}[page[0]]
         forgotten = [p for p in have if p not in shown and p.split(" ")[0] == root]
         if forgotten:                  # a new command without its own line here is still listed
             sections.append(("➕ More", ADMIN, [(p, have[p]) for p in forgotten]))
@@ -4523,8 +4505,8 @@ def register_help(bot, k):
         return out
 
     def my_pages(user, guild):
-        if not bot.is_trusted(guild):  # a Discord server without the bot's owner: only the public commands exist there
-            return [p for p in PAGES if p[0] == "lol"] if not bot.cfg.allowed_guilds else []
+        if not bot.is_trusted(guild):  # a Discord server without the bot's owner
+            return []
         return [p for p in PAGES if page_fields(user, guild, p)]
 
     def state_of(key):
@@ -4539,8 +4521,6 @@ def register_help(bot, k):
             if key in CONSOLE:
                 c = N if key == "7dtd" else MC
                 text = "%s\nJoin: %s\nStats: %s" % (state_of(key), link(guild, c + " info"), link(guild, c + " stats"))
-            elif key == "lol":
-                text = "Random teams, champions, ranks and live games"
             else:
                 text = "Settings, permissions and updates"
             e.add_field(name="%s %s" % (emoji, label), value=text, inline=key in CONSOLE)
@@ -5600,696 +5580,6 @@ def register_bot(bot, k):
             "The bot's status shows a new server fact or stat every **%d minutes**, "
             "and the server state when it's offline or starting.\nNow showing: *%s*") % (
             c.status_minutes, bot._status_text or "the server state")))
-# --------------------------------------------------------------------------- /lol: League of Legends
-# Game data (champions, items, patch) comes from Riot's public Data Dragon: no key needed.
-# Player data (profile, rank, live game, rotation, leaderboard) needs RIOT_API_KEY.
-
-DDRAGON = "https://ddragon.leagueoflegends.com"
-LOL_PLATFORMS = {  # platform -> (regional routing, friendly name)
-    "euw1": ("europe", "EU West"), "eun1": ("europe", "EU Nordic & East"), "tr1": ("europe", "Turkey"),
-    "ru": ("europe", "Russia"), "me1": ("europe", "Middle East"), "na1": ("americas", "North America"),
-    "br1": ("americas", "Brazil"), "la1": ("americas", "LAN"), "la2": ("americas", "LAS"),
-    "kr": ("asia", "Korea"), "jp1": ("asia", "Japan"), "oc1": ("sea", "Oceania"), "sg2": ("sea", "Singapore"),
-    "ph2": ("sea", "Philippines"), "th2": ("sea", "Thailand"), "tw2": ("sea", "Taiwan"), "vn2": ("sea", "Vietnam"),
-}
-LOL_ROLES = ["Top", "Jungle", "Mid", "ADC", "Support"]
-LOL_CLASSES = ["Assassin", "Fighter", "Mage", "Marksman", "Support", "Tank"]
-LOL_TIERS = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER", "GRANDMASTER",
-             "CHALLENGER"]
-LOL_TIER_EMOJI = {"IRON": "⚫", "BRONZE": "\U0001F7E4", "SILVER": "⚪", "GOLD": "\U0001F7E1",
-                  "PLATINUM": "\U0001F7E2", "EMERALD": "\U0001F49A", "DIAMOND": "\U0001F48E", "MASTER": "\U0001F7E3",
-                  "GRANDMASTER": "\U0001F534", "CHALLENGER": "\U0001F3C6"}
-LOL_QUEUES = {400: "Normal Draft", 420: "Ranked Solo/Duo", 430: "Normal Blind", 440: "Ranked Flex", 450: "ARAM",
-              480: "Swiftplay", 490: "Quickplay", 700: "Clash", 900: "ARURF", 1700: "Arena", 1900: "URF"}
-LOL_GOLD = 0xC8AA6E
-OPGG_REGION = {"euw1": "euw", "eun1": "eune", "na1": "na", "kr": "kr", "br1": "br", "jp1": "jp", "la1": "lan",
-               "la2": "las", "oc1": "oce", "tr1": "tr", "ru": "ru", "me1": "me", "sg2": "sg", "ph2": "ph",
-               "th2": "th", "tw2": "tw", "vn2": "vn"}
-HTML_TAG_RE = re.compile(r"<br\s*/?>|<[^>]+>")
-RIOT_ID_RE = re.compile(r"^\s*(.{3,16}?)\s*#\s*([A-Za-z0-9]{2,5})\s*$")
-
-
-class RiotError(Exception):
-    def __init__(self, status, text):
-        super().__init__(text)
-        self.status = status
-
-
-def lol_text(html, limit=None):
-    """Data Dragon descriptions are HTML: make them plain Discord text."""
-    text = HTML_TAG_RE.sub(lambda m: "\n" if m.group(0).lower().startswith("<br") else "", html or "")
-    text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    if limit and len(text) > limit:
-        text = text[:limit - 1].rsplit(" ", 1)[0] + "…"
-    return text
-
-
-def lol_rank(entry):
-    if not entry:
-        return "Unranked"
-    tier = entry["tier"]
-    division = "" if tier in ("MASTER", "GRANDMASTER", "CHALLENGER") else " " + entry.get("rank", "")
-    games = entry.get("wins", 0) + entry.get("losses", 0)
-    wr = " · %d%% WR" % round(100 * entry["wins"] / games) if games else ""
-    return "%s **%s%s** · %d LP%s · %dW %dL" % (LOL_TIER_EMOJI.get(tier, ""), tier.title(), division,
-                                                 entry.get("leaguePoints", 0), wr, entry.get("wins", 0),
-                                                 entry.get("losses", 0))
-
-
-def lol_rank_score(entry):
-    """Sortable number for a ranked entry (higher = better)."""
-    if not entry:
-        return -1
-    div = {"IV": 0, "III": 1, "II": 2, "I": 3}.get(entry.get("rank"), 0)
-    return LOL_TIERS.index(entry["tier"]) * 10000 + div * 1000 + entry.get("leaguePoints", 0)
-
-
-class LolData:
-    """Data Dragon (public) + Riot API (with a key), with caching and a rate limit."""
-
-    def __init__(self, cfg):
-        self.cfg = cfg
-        self.version = None
-        self.champions = {}          # lower-case name or id -> summary dict
-        self.by_key = {}             # numeric key -> summary dict
-        self.items = None
-        self._loaded_at = 0.0
-        self._details = {}
-        self._lock = asyncio.Lock()
-        self._riot_calls = collections.deque()
-        self._cache = {}
-        self.key_problem = None      # set when Riot says the key is wrong or expired
-
-    # ---- plain HTTP (in a thread, like the rest of the bot)
-    @staticmethod
-    def fetch_json(url, headers=None, timeout=15):
-        import urllib.error
-        import urllib.request
-
-        def get():
-            req = urllib.request.Request(url, headers=dict({"User-Agent": "7dtd-discord-bot"}, **(headers or {})))
-            try:
-                with urllib.request.urlopen(req, timeout=timeout) as r:
-                    return json.loads(r.read().decode("utf-8"))
-            except urllib.error.HTTPError as ex:
-                raise RiotError(ex.code, "HTTP %d" % ex.code) from None
-        return asyncio.get_running_loop().run_in_executor(None, get)
-
-    # ---- Data Dragon
-    async def load(self, force=False):
-        if self.champions and not force and time.time() - self._loaded_at < 6 * 3600:
-            return
-        async with self._lock:
-            if self.champions and not force and time.time() - self._loaded_at < 6 * 3600:
-                return
-            versions = await self.fetch_json(DDRAGON + "/api/versions.json")
-            version = versions[0]
-            data = await self.fetch_json("%s/cdn/%s/data/%s/champion.json" % (DDRAGON, version, self.cfg.lol_language))
-            champs, by_key = {}, {}
-            for c in data["data"].values():
-                champs[c["name"].lower()] = champs[c["id"].lower()] = c
-                by_key[str(c["key"])] = c
-            if version != self.version:
-                self._details, self.items = {}, None
-            self.version, self.champions, self.by_key, self._loaded_at = version, champs, by_key, time.time()
-
-    def champion_list(self):
-        return sorted({c["name"]: c for c in self.champions.values()}.values(), key=lambda c: c["name"])
-
-    def find_champion(self, text):
-        t = re.sub(r"[^a-z0-9]", "", (text or "").lower())
-        exact = [c for c in self.champion_list() if re.sub(r"[^a-z0-9]", "", c["name"].lower()) == t or
-                 c["id"].lower() == t]
-        if exact:
-            return exact[0]
-        starts = [c for c in self.champion_list() if re.sub(r"[^a-z0-9]", "", c["name"].lower()).startswith(t)]
-        return starts[0] if t and starts else None
-
-    async def champion(self, champ_id):
-        if champ_id not in self._details:
-            data = await self.fetch_json("%s/cdn/%s/data/%s/champion/%s.json" % (
-                DDRAGON, self.version, self.cfg.lol_language, champ_id))
-            self._details[champ_id] = data["data"][champ_id]
-        return self._details[champ_id]
-
-    async def load_items(self):
-        await self.load()
-        if self.items is None:
-            data = await self.fetch_json("%s/cdn/%s/data/%s/item.json" % (DDRAGON, self.version, self.cfg.lol_language))
-            items = {}
-            for iid, it in data["data"].items():
-                if not it.get("gold", {}).get("purchasable", True) or not it.get("maps", {}).get("11", True):
-                    continue              # not buyable on Summoner's Rift
-                it["id"] = iid
-                items.setdefault(it["name"].lower(), it)
-            self.items = items
-        return self.items
-
-    def icon(self, champ):
-        return "%s/cdn/%s/img/champion/%s" % (DDRAGON, self.version, champ["image"]["full"])
-
-    @staticmethod
-    def splash(champ_id, skin=0):
-        return "%s/cdn/img/champion/splash/%s_%d.jpg" % (DDRAGON, champ_id, skin)
-
-    # ---- Riot API (needs RIOT_API_KEY)
-    def platform(self, region=None):
-        p = (region or self.cfg.lol_region or "euw1").lower()
-        return p if p in LOL_PLATFORMS else "euw1"
-
-    async def _rate_limit(self):
-        """Personal/development keys allow 20 calls per second and 100 per 2 minutes: stay under that."""
-        while True:
-            now = time.monotonic()
-            while self._riot_calls and now - self._riot_calls[0] > 120:
-                self._riot_calls.popleft()
-            last_second = sum(1 for t in self._riot_calls if now - t < 1)
-            if len(self._riot_calls) < 95 and last_second < 18:
-                self._riot_calls.append(now)
-                return
-            if len(self._riot_calls) >= 95:
-                raise RiotError(429, "busy")
-            await asyncio.sleep(0.2)
-
-    async def riot(self, host, path, max_age=60):
-        if not self.cfg.riot_key:
-            raise RiotError(0, "no key")
-        url = "https://%s.api.riotgames.com%s" % (host, path)
-        hit = self._cache.get(url)
-        if hit and time.monotonic() - hit[0] < max_age:
-            return hit[1]
-        await self._rate_limit()
-        try:
-            data = await self.fetch_json(url, {"X-Riot-Token": self.cfg.riot_key})
-        except RiotError as ex:
-            if ex.status in (401, 403):
-                self.key_problem = time.time()
-            raise
-        self.key_problem = None
-        self._cache[url] = (time.monotonic(), data)
-        if len(self._cache) > 3000:
-            self._cache.clear()
-        return data
-
-    async def account(self, riot_id, region=None):
-        m = RIOT_ID_RE.match(riot_id or "")
-        if not m:
-            raise RiotError(400, "Use your Riot ID with the tag, like **Faker#KR1**.")
-        regional = LOL_PLATFORMS[self.platform(region)][0]
-        regional = "asia" if regional == "sea" else regional       # account-v1 isn't on the sea cluster
-        from urllib.parse import quote as q
-        return await self.riot(regional, "/riot/account/v1/accounts/by-riot-id/%s/%s" % (
-            q(m.group(1), safe=""), q(m.group(2), safe="")), max_age=3600)
-
-    async def ranked(self, puuid, region=None):
-        entries = await self.riot(self.platform(region), "/lol/league/v4/entries/by-puuid/%s" % puuid, max_age=300)
-        return {e.get("queueType"): e for e in entries}
-
-
-def register_lol(bot, k):
-    cfg = bot.cfg
-    if not cfg.lol_enabled:
-        return
-    require, by = k.require, k.by
-    lol = app_commands.Group(name=cfg.lol_command, description="League of Legends: champions, teams, ranks and more",
-                             guild_only=True)
-    bot.tree.add_command(lol)
-    bot.lol = data = LolData(cfg)
-    links_file = os.path.join(APP_DIR, "lol-links.json")
-    L = cfg.lol_command
-
-    def links():
-        try:
-            with open(links_file, encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, ValueError):
-            return {}
-
-    def save_links(d):
-        tmp = links_file + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(d, f)
-        os.replace(tmp, links_file)
-
-    def riot_problem(ex):
-        """A RiotError -> an embed that tells the user (and admins) what to do."""
-        if ex.status == 0:
-            return err_embed("This needs a Riot API key, and none is set up yet. Ask an admin: it's free at "
-                             "developer.riotgames.com, then `RIOT_API_KEY=` in the bot's config.env.",
-                             "Not set up")
-        if ex.status in (401, 403):
-            return err_embed("Riot didn't accept the bot's API key (development keys expire after 24 hours). "
-                             "An admin needs to put a new key in `RIOT_API_KEY=`.", "Riot key expired")
-        if ex.status == 404:
-            return err_embed("Riot couldn't find that. Check the Riot ID (name **and** #tag) and the region.",
-                             "Not found")
-        if ex.status == 429:
-            return err_embed("Lots of people are asking right now. Try again in a minute.", "⏳ Busy")
-        if ex.status == 400:
-            return err_embed(str(ex), "Riot ID needed")
-        return err_embed("Riot's servers didn't answer (%s). Try again in a moment." % ex, "Riot unavailable")
-
-    async def ensure_data(inter):
-        try:
-            await data.load()
-            return True
-        except Exception as ex:
-            log.warning("Data Dragon unavailable: %s", ex)
-            msg = err_embed("Couldn't reach Riot's game data right now. Try again in a moment.", "Riot unavailable")
-            if inter.response.is_done():
-                await inter.followup.send(embed=msg, ephemeral=True)
-            else:
-                await inter.response.send_message(embed=msg, ephemeral=True)
-            return False
-
-    async def champion_autocomplete(inter, current):
-        try:
-            await asyncio.wait_for(data.load(), 2.5)
-        except Exception:
-            return []
-        cur = re.sub(r"[^a-z0-9]", "", current.lower())
-        names = [c["name"] for c in data.champion_list()]
-        first = [n for n in names if re.sub(r"[^a-z0-9]", "", n.lower()).startswith(cur)]
-        rest = [n for n in names if cur in re.sub(r"[^a-z0-9]", "", n.lower()) and n not in first]
-        return [app_commands.Choice(name=n, value=n) for n in (first + rest)[:25]]
-
-    async def item_autocomplete(inter, current):
-        try:
-            items = await asyncio.wait_for(data.load_items(), 2.5)
-        except Exception:
-            return []
-        cur = current.lower()
-        names = sorted({it["name"] for it in items.values() if cur in it["name"].lower()})
-        return [app_commands.Choice(name=n[:100], value=n[:100]) for n in names[:25]]
-
-    region_choices = [app_commands.Choice(name="%s (%s)" % (v[1], p.upper()), value=p)
-                      for p, v in list(LOL_PLATFORMS.items())[:25]]
-
-    async def resolve_target(inter, riot_id, region):
-        """Riot ID typed, or the Riot ID the user linked. -> (account, platform) or None (already answered)."""
-        if not riot_id:
-            mine = links().get(str(inter.user.id))
-            if not mine:
-                await inter.followup.send(embed=err_embed(
-                    "Type a Riot ID (like **Faker#KR1**), or link yours once with `/%s link`." % L, "Who?"))
-                return None
-            riot_id, region = riot_id or mine["riot_id"], region or mine.get("region")
-        try:
-            account = await data.account(riot_id, region)
-        except RiotError as ex:
-            await inter.followup.send(embed=riot_problem(ex))
-            return None
-        return account, data.platform(region)
-
-    # ---------------- game data (no key needed)
-    @lol.command(name="champion", description="A champion's abilities, tips and build links")
-    @app_commands.describe(name="Champion name")
-    @app_commands.autocomplete(name=champion_autocomplete)
-    @app_commands.checks.cooldown(2, 10, key=lambda i: i.user.id)
-    async def champion(inter: discord.Interaction, name: str):
-        await inter.response.defer()
-        if not await ensure_data(inter):
-            return
-        c = data.find_champion(name)
-        if not c:
-            await inter.followup.send(embed=err_embed("No champion called **%s**." % esc(name), "Unknown champion"))
-            return
-        d = await data.champion(c["id"])
-        e = discord.Embed(title="%s, %s" % (d["name"], d["title"]), color=LOL_GOLD,
-                          description="*%s*" % lol_text(d.get("blurb"), 300))
-        e.set_thumbnail(url=data.icon(d))
-        info = d.get("info", {})
-        e.add_field(name="Class", value=" · ".join(d.get("tags", [])) or "?")
-        e.add_field(name="Difficulty", value="⭐" * max(1, round(info.get("difficulty", 0) / 2)) or "?")
-        e.add_field(name="Resource", value=d.get("partype") or "none")
-        p = d.get("passive", {})
-        lines = ["**Passive · %s**: %s" % (p.get("name", "?"), lol_text(p.get("description"), 180))]
-        for key, s in zip("QWER", d.get("spells", [])):
-            cd = "/".join(str(x).rstrip("0").rstrip(".") if isinstance(x, float) else str(x)
-                          for x in s.get("cooldown", [])[:5])
-            lines.append("**%s · %s**%s: %s" % (key, s.get("name", "?"), " (%ss)" % cd if cd else "",
-                                                lol_text(s.get("description"), 180)))
-        e.add_field(name="Abilities", value="\n".join(lines)[:1024], inline=False)
-        tips = d.get("allytips", [])[:2]
-        if tips:
-            e.add_field(name="\U0001F4A1 Tips", value="\n".join("• " + lol_text(t, 200) for t in tips)[:1024],
-                        inline=False)
-        against = d.get("enemytips", [])[:2]
-        if against:
-            e.add_field(name="⚔ Playing against", inline=False,
-                        value="\n".join("• " + lol_text(t, 200) for t in against)[:1024])
-        slug = re.sub(r"[^a-z0-9]", "", d["id"].lower())
-        e.add_field(name="\U0001F6E0 Builds & runes", inline=False, value=(
-            "[u.gg](https://u.gg/lol/champions/%s/build) · [op.gg](https://www.op.gg/champions/%s/build) · "
-            "[mobalytics](https://mobalytics.gg/lol/champions/%s/build)" % (slug, slug, slug)))
-        e.set_image(url=data.splash(d["id"]))
-        e.set_footer(text="Patch data %s" % data.version)
-        await inter.followup.send(embed=e)
-
-    @lol.command(name="item", description="What an item does and what it costs")
-    @app_commands.describe(name="Item name")
-    @app_commands.autocomplete(name=item_autocomplete)
-    @app_commands.checks.cooldown(2, 10, key=lambda i: i.user.id)
-    async def item(inter: discord.Interaction, name: str):
-        await inter.response.defer()
-        try:
-            items = await data.load_items()
-        except Exception:
-            await ensure_data(inter)
-            return
-        it = items.get(name.lower()) or next((v for n, v in items.items() if name.lower() in n), None)
-        if not it:
-            await inter.followup.send(embed=err_embed("No item called **%s**." % esc(name), "Unknown item"))
-            return
-        gold = it.get("gold", {})
-        e = discord.Embed(title=it["name"], color=LOL_GOLD, description=lol_text(it.get("description"), 1500))
-        e.set_thumbnail(url="%s/cdn/%s/img/item/%s.png" % (DDRAGON, data.version, it["id"]))
-        e.add_field(name="\U0001FA99 Cost", value="%d gold (sells for %d)" % (gold.get("total", 0), gold.get("sell", 0)))
-        by_id = {v["id"]: v["name"] for v in items.values()}
-        parts = [by_id[i] for i in it.get("from", []) if i in by_id]
-        if parts:
-            e.add_field(name="Built from", value=", ".join(parts)[:1024])
-        into = sorted({by_id[i] for i in it.get("into", []) if i in by_id})
-        if into:
-            e.add_field(name="Builds into", value=", ".join(into)[:1024], inline=False)
-        e.set_footer(text="Patch data %s" % data.version)
-        await inter.followup.send(embed=e)
-
-    @lol.command(name="patch", description="The current League of Legends patch")
-    async def patch(inter: discord.Interaction):
-        await inter.response.defer()
-        if not await ensure_data(inter):
-            return
-        await inter.followup.send(embed=discord.Embed(
-            title="\U0001F4DC Current patch", color=LOL_GOLD, description=(
-                "Game data version **%s** · %d champions\n\n"
-                "[Read the patch notes](https://www.leagueoflegends.com/en-us/news/tags/patch-notes/)") % (
-                data.version, len(data.champion_list()))))
-
-    @lol.command(name="random", description="Can't decide? Get a random champion (and lane)")
-    @app_commands.describe(champion_class="Only champions of this class", lane="Also pick a random lane")
-    @app_commands.choices(champion_class=[app_commands.Choice(name=c, value=c) for c in LOL_CLASSES])
-    async def random_champ(inter: discord.Interaction, champion_class: Optional[app_commands.Choice[str]] = None,
-                           lane: bool = False):
-        await inter.response.defer()
-        if not await ensure_data(inter):
-            return
-        pool = [c for c in data.champion_list() if not champion_class or champion_class.value in c.get("tags", [])]
-        c = random.choice(pool)
-        role = random.choice(LOL_ROLES) if lane else None
-        e = discord.Embed(title="\U0001F3B2 %s%s" % (c["name"], " · %s" % role if role else ""), color=LOL_GOLD,
-                          description="*%s*\n%s" % (c["title"], " · ".join(c.get("tags", []))))
-        e.set_thumbnail(url=data.icon(c))
-        e.set_footer(text="for %s · /%s champion %s for more" % (inter.user.display_name, L, c["name"]))
-        await inter.followup.send(embed=e)
-
-    # ---------------- team maker (customs with friends)
-    def make_teams(names, roles, champs):
-        names = names[:]
-        random.shuffle(names)
-        half = (len(names) + 1) // 2
-        teams = [names[:half], names[half:]]
-        pool = data.champion_list()[:]
-        random.shuffle(pool)
-        out = []
-        for team in teams:
-            lanes = random.sample(LOL_ROLES, len(LOL_ROLES)) if roles else []
-            rows = []
-            for i, n in enumerate(team):
-                extra = []
-                if roles:
-                    extra.append(lanes[i] if i < len(lanes) else "Fill")
-                if champs and data.champion_list():
-                    if not pool:  # more players than champions: start a new shuffled pool
-                        pool = random.sample(data.champion_list(), len(data.champion_list()))
-                    extra.append(pool.pop()["name"])
-                rows.append("**%s**%s" % (esc(n), " · " + " · ".join(extra) if extra else ""))
-            out.append(rows)
-        return out
-
-    class TeamsView(discord.ui.View):
-        def __init__(self, owner_id, names, roles, champs):
-            super().__init__(timeout=1800)
-            self.owner_id, self.names, self.roles, self.champs = owner_id, names, roles, champs
-
-        def render(self):
-            blue, red = make_teams(self.names, self.roles, self.champs)
-            e = discord.Embed(title="⚔ Custom game teams", color=LOL_GOLD,
-                              description="%d players%s%s" % (len(self.names), " · random lanes" if self.roles else "",
-                                                             " · random champions" if self.champs else ""))
-            e.add_field(name="\U0001F535 Blue team", value="\n".join(blue) or "-")
-            e.add_field(name="\U0001F534 Red team", value="\n".join(red) or "-")
-            e.set_footer(text="Press Reroll for new teams")
-            return e
-
-        @discord.ui.button(label="Reroll", emoji="\U0001F501", style=discord.ButtonStyle.secondary)
-        async def reroll(self, inter: discord.Interaction, button: discord.ui.Button):
-            if inter.user.id != self.owner_id and not bot.is_admin(inter.user):
-                await inter.response.send_message(embed=err_embed("Only the person who made these teams can reroll."),
-                                                  ephemeral=True)
-                return
-            await inter.response.edit_message(embed=self.render(), view=self)
-
-    @lol.command(name="teams", description="Split the people in your voice channel into two random teams")
-    @app_commands.describe(players="Names to use instead (comma separated); empty = everyone in your voice channel",
-                           lanes="Give everyone a random lane", champions="Give everyone a random champion")
-    async def teams(inter: discord.Interaction, players: Optional[str] = None, lanes: bool = True,
-                    champions: bool = False):
-        if players:
-            names = [n.strip() for n in players.split(",") if n.strip()]
-        else:
-            voice = getattr(getattr(inter.user, "voice", None), "channel", None)
-            if not voice:
-                await inter.response.send_message(embed=err_embed(
-                    "Join a voice channel first, or list the players: `players: Ann, Bob, Cas, …`", "Who's playing?"),
-                    ephemeral=True)
-                return
-            names = [m.display_name for m in voice.members if not m.bot]
-        names = list(dict.fromkeys(names))[:20]
-        if len(names) < 2:
-            await inter.response.send_message(embed=err_embed("You need at least 2 players for teams."),
-                                              ephemeral=True)
-            return
-        if champions:
-            await inter.response.defer()
-            if not await ensure_data(inter):
-                return
-        view = TeamsView(inter.user.id, names, lanes, champions)
-        if inter.response.is_done():
-            await inter.followup.send(embed=view.render(), view=view)
-        else:
-            await inter.response.send_message(embed=view.render(), view=view)
-
-    # ---------------- player data (Riot API key)
-    @lol.command(name="link", description="Link your Riot ID, so /lol profile and the leaderboard know you")
-    @app_commands.describe(riot_id="Your Riot ID with tag, like Faker#KR1", region="Your server",
-                           unlink="True = remove your linked Riot ID")
-    @app_commands.choices(region=region_choices)
-    async def link(inter: discord.Interaction, riot_id: Optional[str] = None,
-                   region: Optional[app_commands.Choice[str]] = None, unlink: bool = False):
-        uid = str(inter.user.id)
-        if unlink:
-            d = links()
-            had = d.pop(uid, None)
-            save_links(d)
-            await inter.response.send_message(embed=ok_embed("Riot ID unlinked") if had else info_embed(
-                "Nothing to unlink", "You haven't linked a Riot ID."), ephemeral=True)
-            return
-        if not riot_id:
-            now = links().get(uid)
-            await inter.response.send_message(embed=info_embed("\U0001F517 Link your Riot ID", (
-                "%sType your Riot ID **with the tag** in the `riot_id` option:\n`/%s link riot_id:Faker#KR1`\n\n"
-                "You find it in the League client under your profile name. Not on %s? Also pick `region`.\n"
-                "To remove it: `/%s link unlink:True`") % (
-                "You're linked as **%s** (%s).\n\n" % (esc(now["riot_id"]), now.get("region", "").upper()) if now else "",
-                L, cfg.lol_region.upper(), L)), ephemeral=True)
-            return
-        if not RIOT_ID_RE.match(riot_id):
-            await inter.response.send_message(embed=err_embed("Use your Riot ID with the tag, like **Faker#KR1**."),
-                                              ephemeral=True)
-            return
-        await inter.response.defer(ephemeral=True)
-        plat = region.value if region else cfg.lol_region
-        name = riot_id.strip()
-        if cfg.riot_key:
-            try:
-                acc = await data.account(riot_id, plat)
-                name = "%s#%s" % (acc["gameName"], acc["tagLine"])
-            except RiotError as ex:
-                await inter.followup.send(embed=riot_problem(ex), ephemeral=True)
-                return
-        d = links()                                   # read again: others may have linked meanwhile
-        guilds = set(d.get(uid, {}).get("guilds", []))
-        if inter.guild_id:
-            guilds.add(inter.guild_id)
-        d[uid] = {"riot_id": name, "region": plat, "guilds": sorted(guilds)}
-        save_links(d)
-        await inter.followup.send(embed=ok_embed("Riot ID linked", "You're **%s** (%s). `/%s profile` now shows you, "
-                                                 "and you're on `/%s leaderboard`." % (
-                                                     esc(name), plat.upper(), L, L)), ephemeral=True)
-
-    @lol.command(name="profile", description="Rank, level, best champions and recent games of a player")
-    @app_commands.describe(riot_id="Riot ID like Faker#KR1 (empty = your linked one)", region="Their server")
-    @app_commands.choices(region=region_choices)
-    @app_commands.checks.cooldown(2, 20, key=lambda i: i.user.id)
-    async def profile(inter: discord.Interaction, riot_id: Optional[str] = None,
-                      region: Optional[app_commands.Choice[str]] = None):
-        await inter.response.defer()
-        target = await resolve_target(inter, riot_id, region.value if region else None)
-        if not target:
-            return
-        acc, plat = target
-        regional = LOL_PLATFORMS[plat][0]
-        try:
-            await data.load()
-            summ = await data.riot(plat, "/lol/summoner/v4/summoners/by-puuid/%s" % acc["puuid"], max_age=600)
-            ranked = await data.ranked(acc["puuid"], plat)
-            mastery = await data.riot(plat, "/lol/champion-mastery/v4/champion-masteries/by-puuid/%s/top?count=3"
-                                      % acc["puuid"], max_age=1800)
-            ids = await data.riot(regional, "/lol/match/v5/matches/by-puuid/%s/ids?start=0&count=5" % acc["puuid"],
-                                  max_age=120)
-            matches = []
-            for mid in ids[:5]:
-                try:
-                    matches.append(await data.riot(regional, "/lol/match/v5/matches/%s" % mid, max_age=86400))
-                except RiotError as ex:
-                    if ex.status == 429:
-                        break
-        except RiotError as ex:
-            await inter.followup.send(embed=riot_problem(ex))
-            return
-        e = discord.Embed(title="%s #%s" % (acc["gameName"], acc["tagLine"]), color=LOL_GOLD,
-                          description="Level **%s** · %s" % (summ.get("summonerLevel", "?"), LOL_PLATFORMS[plat][1]))
-        if data.version and summ.get("profileIconId") is not None:
-            e.set_thumbnail(url="%s/cdn/%s/img/profileicon/%s.png" % (DDRAGON, data.version, summ["profileIconId"]))
-        e.add_field(name="Ranked Solo/Duo", value=lol_rank(ranked.get("RANKED_SOLO_5x5")), inline=False)
-        e.add_field(name="Ranked Flex", value=lol_rank(ranked.get("RANKED_FLEX_SR")), inline=False)
-        if mastery:
-            e.add_field(name="\U0001F3C5 Best champions", inline=False, value="\n".join(
-                "%s · level %s · %s pts" % (data.by_key.get(str(m["championId"]), {}).get("name", "?"),
-                                           m.get("championLevel", "?"), format(m.get("championPoints", 0), ","))
-                for m in mastery))
-        rows = []
-        for m in matches:
-            info = m.get("info", {})
-            me = next((p for p in info.get("participants", []) if p.get("puuid") == acc["puuid"]), None)
-            if not me:
-                continue
-            rows.append("%s **%s** %d/%d/%d · %s · %dm" % (
-                "\U0001F7E2" if me.get("win") else "\U0001F534", me.get("championName", "?"), me.get("kills", 0),
-                me.get("deaths", 0), me.get("assists", 0), LOL_QUEUES.get(info.get("queueId"), info.get("gameMode", "")),
-                info.get("gameDuration", 0) // 60))
-        if rows:
-            wins = sum(1 for r in rows if r.startswith("\U0001F7E2"))
-            e.add_field(name="Last %d games (%d won)" % (len(rows), wins), value="\n".join(rows), inline=False)
-        slug = "%s-%s" % (acc["gameName"], acc["tagLine"])
-        from urllib.parse import quote as q
-        e.add_field(name="More", inline=False, value="[op.gg](https://www.op.gg/summoners/%s/%s) · [u.gg](https://u.gg/lol"
-                    "/profile/%s/%s/overview)" % (OPGG_REGION.get(plat, plat), q(slug), plat, q(slug.lower())))
-        await inter.followup.send(embed=e)
-
-    @lol.command(name="live", description="Is this player in a game right now? Shows both teams")
-    @app_commands.describe(riot_id="Riot ID like Faker#KR1 (empty = your linked one)", region="Their server")
-    @app_commands.choices(region=region_choices)
-    @app_commands.checks.cooldown(2, 20, key=lambda i: i.user.id)
-    async def live(inter: discord.Interaction, riot_id: Optional[str] = None,
-                   region: Optional[app_commands.Choice[str]] = None):
-        await inter.response.defer()
-        target = await resolve_target(inter, riot_id, region.value if region else None)
-        if not target:
-            return
-        acc, plat = target
-        try:
-            await data.load()
-            game = await data.riot(plat, "/lol/spectator/v5/active-games/by-summoner/%s" % acc["puuid"], max_age=30)
-        except RiotError as ex:
-            if ex.status == 404:
-                await inter.followup.send(embed=info_embed("\U0001F4A4 Not in a game",
-                                                           "**%s#%s** isn't playing right now." % (
-                                                               esc(acc["gameName"]), esc(acc["tagLine"]))))
-                return
-            await inter.followup.send(embed=riot_problem(ex))
-            return
-        minutes = max(0, int(game.get("gameLength", 0))) // 60
-        e = discord.Embed(title="\U0001F534 LIVE · %s#%s" % (acc["gameName"], acc["tagLine"]), color=LOL_GOLD,
-                          description="%s · %d min in" % (LOL_QUEUES.get(game.get("gameQueueConfigId"),
-                                                                         game.get("gameMode", "Game")), minutes))
-        for team_id, label in ((100, "\U0001F535 Blue team"), (200, "\U0001F534 Red team")):
-            rows = []
-            for p in game.get("participants", []):
-                if p.get("teamId") != team_id:
-                    continue
-                champ = data.by_key.get(str(p.get("championId")), {}).get("name", "?")
-                who = p.get("riotId") or "?"
-                rows.append("%s **%s** · %s" % ("▶" if p.get("puuid") == acc["puuid"] else "•",
-                                                esc(champ), esc(who)))
-            if rows:
-                e.add_field(name=label, value="\n".join(rows)[:1024])
-        await inter.followup.send(embed=e)
-
-    @lol.command(name="rotation", description="This week's free champions")
-    async def rotation(inter: discord.Interaction):
-        await inter.response.defer()
-        try:
-            await data.load()
-            rot = await data.riot(data.platform(), "/lol/platform/v3/champion-rotations", max_age=3600)
-        except RiotError as ex:
-            await inter.followup.send(embed=riot_problem(ex))
-            return
-        except Exception:
-            await ensure_data(inter)
-            return
-        names = sorted(data.by_key.get(str(i), {}).get("name", "?") for i in rot.get("freeChampionIds", []))
-        await inter.followup.send(embed=discord.Embed(title="\U0001F193 Free champions this week", color=LOL_GOLD,
-                                                      description=", ".join(names) or "none"))
-
-    @lol.command(name="leaderboard", description="Ranked leaderboard of everyone here who linked their Riot ID")
-    @app_commands.checks.cooldown(1, 30, key=lambda i: i.guild_id or 0)
-    async def leaderboard(inter: discord.Interaction):
-        await inter.response.defer()
-        home = bot.cfg.home_guild
-        entries = [(uid, v) for uid, v in links().items()        # only people who linked in this server
-                   if inter.guild_id in v.get("guilds", [home])]
-        if not entries:
-            await inter.followup.send(embed=info_embed("\U0001F3C6 Leaderboard", (
-                "Nobody linked a Riot ID yet. Use `/%s link` to join the leaderboard." % L)))
-            return
-        rows, failed = [], 0
-        for uid, v in entries[:40]:                     # stays within the API key's limits
-            try:
-                acc = await data.account(v["riot_id"], v.get("region"))
-                ranked = await data.ranked(acc["puuid"], v.get("region"))
-            except RiotError as ex:
-                if ex.status in (0, 401, 403):
-                    await inter.followup.send(embed=riot_problem(ex))
-                    return
-                failed += 1
-                continue
-            solo = ranked.get("RANKED_SOLO_5x5")
-            rows.append((lol_rank_score(solo), uid, v["riot_id"], solo))
-        rows.sort(key=lambda r: r[0], reverse=True)
-        medals = ["\U0001F947", "\U0001F948", "\U0001F949"]
-        lines = ["%s <@%s> · %s\n %s" % (medals[i] if i < 3 else "`#%d`" % (i + 1), uid, esc(rid), lol_rank(solo))
-                 for i, (_, uid, rid, solo) in enumerate(rows[:20])]
-        e = discord.Embed(title="\U0001F3C6 Ranked Solo/Duo leaderboard", color=LOL_GOLD,
-                          description="\n".join(lines)[:EMBED_TEXT_LIMIT] or "No ranks found.")
-        e.set_footer(text="%d linked player(s)%s · join with /%s link" % (
-            len(entries), " · %d couldn't be loaded" % failed if failed else "", L))
-        await inter.followup.send(embed=e)
-
-    @lol.command(name="unlink-user", description="Remove someone else's linked Riot ID (admin)")
-    async def unlink_user(inter: discord.Interaction, user: discord.User):
-        if not await require(inter, bot.is_admin, "the admin role"):
-            return
-        d = links()
-        gone = d.pop(str(user.id), None)
-        save_links(d)
-        await inter.response.send_message(embed=ok_embed("Unlinked" if gone else "Nothing to unlink",
-                                                         "%s %s." % (user.mention, "is no longer on the leaderboard"
-                                                                     if gone else "had no Riot ID linked"),
-                                                         footer=by(inter)), ephemeral=True)
-
-    bot.lol_group = lol
 # --------------------------------------------------------------------------- Minecraft (Java edition) server
 # The Minecraft server runs in its OWN container/machine. The bot reaches it over the network:
 #   * RCON (MC_RCON_PORT)        console commands, player list, chat from Discord into the game

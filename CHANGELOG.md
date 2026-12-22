@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.12.0
+- **The League of Legends commands are gone** (`/lol`): nobody used them. The bot is now only about your servers.
+- Commands that no longer exist are removed from Discord too, so they don't stay in the list.
+
 ## 2.11.0
 **A new `/help`**
 - One page per game, with buttons: **7 Days to Die**, **Minecraft**, **League of Legends** and **Bot**. No more long menu.

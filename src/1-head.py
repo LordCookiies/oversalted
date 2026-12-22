@@ -45,7 +45,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.11.0"
+BOT_VERSION = "2.12.0"
 CHANGELOG = "__CHANGELOG__"      # filled in by build.sh with the newest entries of CHANGELOG.md
 
 # --------------------------------------------------------------------------- config
@@ -82,7 +82,7 @@ class Config:
         self.shell_channel = get_int("SHELL_CHANNEL_ID")
         self.changelog_channel = get_int("CHANGELOG_CHANNEL_ID")   # what's new after a bot update; 0 = see changelog_channel_id()
         self.admin_role = get_int("ADMIN_ROLE_ID")
-        # The Discord server this bot belongs to. Other servers only get the public commands (/lol, /help)
+        # The Discord server this bot belongs to. Other servers get no commands
         self.home_guild = get_int("HOME_GUILD_ID")
         # Other Discord servers where ALL commands work (their admins get admin commands, never owner ones)
         self.trusted_guilds = {int(x) for x in re.findall(r"\d+", get("TRUSTED_GUILD_IDS"))}
@@ -175,13 +175,6 @@ class Config:
         # the bot's status line in the member list: a new server fact or stat every STATUS_MINUTES
         self.status_facts = get_bool("STATUS_FACTS", True)
         self.status_minutes = max(5.0, get_float("STATUS_MINUTES", 60))
-        # League of Legends (/lol). Champion/item/team commands work without a key; profiles, ranks and live
-        # games need a Riot API key from developer.riotgames.com
-        self.lol_enabled = get_bool("LOL_ENABLED", True)
-        self.lol_command = get("LOL_COMMAND", "lol").lower()
-        self.riot_key = get("RIOT_API_KEY")
-        self.lol_region = get("LOL_REGION", "euw1").lower()
-        self.lol_language = get("LOL_LANGUAGE", "en_US")
         # Minecraft (/mc): a Minecraft Java server on another container/machine. Empty MC_HOST = no /mc commands
         self.mc_host = get("MC_HOST")
         self.mc_enabled = bool(self.mc_host) and get_bool("MC_ENABLED", True)

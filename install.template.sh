@@ -1120,17 +1120,6 @@ ALLOWED_GUILD_IDS=
 OWNER_IDS=
 EOF
 fi
-if ! grep -q '^RIOT_API_KEY=' "$APP_DIR/config.env"; then
-  cat >>"$APP_DIR/config.env" <<'EOF'
-
-# League of Legends (/lol). Champion, item, teams and patch commands work without a key.
-# For /lol profile, live, rotation and leaderboard: a key from developer.riotgames.com, then restart the bot
-RIOT_API_KEY=
-# Your server: euw1, eun1, na1, kr, br1, la1, la2, oc1, tr1, ru, jp1, ph2, sg2, th2, tw2, vn2, me1
-LOL_REGION=euw1
-LOL_ENABLED=true
-EOF
-fi
 RUN_USER=root
 
 info "Installing discord.py (Python virtual environment)"
