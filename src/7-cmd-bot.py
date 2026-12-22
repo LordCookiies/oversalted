@@ -89,17 +89,14 @@ def register_bot(bot, k):
         if await set_channel(inter, "SHELL_CHANNEL_ID", "shell_channel", channel, "Shell") and channel:
             await channel.send(embed=shell_help_embed())
 
-    @botg.command(name="changelog", description="What's new in the bot, or choose the channel where updates are posted")
-    @app_commands.describe(channel="Post what's new here after every bot update (leave empty = just show it to me)")
+    @botg.command(name="changelog", description="Show everyone here what's new in the bot, or choose where updates are posted")
+    @app_commands.describe(channel="Post what's new here after every bot update (leave empty = show the newest update here now)")
     async def changelog(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None):
         here = bot.gs(inter.guild)
         if channel is None:
-            where = here.changelog_channel or here.console_channel
-            shown = changelog_embeds()
+            shown = changelog_embeds()       # visible to everyone in the channel
             shown[0].title = "\U0001F4DC New in v%s" % BOT_VERSION
-            shown[-1].set_footer(text="Pick a channel for these with /%s changelog channel:" % B if not where else None)
-            await inter.response.send_message(
-                content="After every update this is posted in <#%d>." % where if where else None, embeds=shown[:1], ephemeral=True)
+            await inter.response.send_message(embeds=shown[:1])
             return
         if not await require(inter, bot.is_setup_admin, "Administrator permission"):
             return
@@ -150,7 +147,7 @@ def register_bot(bot, k):
         e.add_field(name="Admin role", value="<@&%d>" % here.admin_role if here.admin_role else "Manage Server permission")
         e.add_field(name="Backups channel", value=ch(here.backup_channel))
         e.add_field(name="Info display", value=ch(here.info_channel))
-        e.add_field(name="Changelog", value=ch(here.changelog_channel or here.console_channel))
+        e.add_field(name="Changelog", value=ch(bot.changelog_channel_id(here)))
         if bot.can_shell(inter.user):
             e.add_field(name="Shell channel", value=ch(here.shell_channel))
             e.add_field(name="Shell users", value=" ".join("<@%d>" % u for u in sorted(c.shell_users)) or "server owner only")

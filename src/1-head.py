@@ -45,7 +45,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.9.0"
+BOT_VERSION = "2.9.1"
 CHANGELOG = "__CHANGELOG__"      # filled in by build.sh with the newest entries of CHANGELOG.md
 
 # --------------------------------------------------------------------------- config
@@ -80,7 +80,7 @@ class Config:
         self.console_channel = get_int("CONSOLE_CHANNEL_ID")
         self.chat_channel = get_int("CHAT_CHANNEL_ID")
         self.shell_channel = get_int("SHELL_CHANNEL_ID")
-        self.changelog_channel = get_int("CHANGELOG_CHANNEL_ID")   # what's new after a bot update; 0 = console channel
+        self.changelog_channel = get_int("CHANGELOG_CHANNEL_ID")   # what's new after a bot update; 0 = see changelog_channel_id()
         self.admin_role = get_int("ADMIN_ROLE_ID")
         # The Discord server this bot belongs to. Other servers only get the public commands (/lol, /help)
         self.home_guild = get_int("HOME_GUILD_ID")

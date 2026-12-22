@@ -1335,11 +1335,17 @@ class Bridge(discord.Client):
     # ---- what's new
     CHANGELOG_FILE = "changelog-posted"  # the version whose changelog was posted last
 
+    def changelog_channel_id(self, st):
+        """Where a server gets what's new: the channel picked there. Not picked: the console channel in the home
+        server, the chat channel in other servers (their members read that one)."""
+        if st.changelog_channel:
+            return st.changelog_channel
+        return st.console_channel if st is self.cfg else st.chat_channel or st.console_channel
+
     def changelog_channels(self):
-        """In every server: its changelog channel, or else its console channel."""
         out = {}
         for st in self.all_settings():
-            ch = self.channel(st.changelog_channel, "changelog") or self.channel(st.console_channel, "console")
+            ch = self.channel(self.changelog_channel_id(st), "changelog") or self.channel(st.console_channel, "console")
             if ch is not None:
                 out[ch.id] = ch
         return list(out.values())
