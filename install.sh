@@ -577,7 +577,7 @@ create_container() { # sets NEW_CTID
   ask CT_BRIDGE "Network bridge" "vmbr0"
   info "Getting the Debian container template (only downloaded once)…"
   pveam update >/dev/null 2>&1 || true
-  tmpl=$(pveam available --section system 2>/dev/null | awk '{print $2}' | grep -E '^debian-[0-9]+-standard' | sort -V | tail -n1)
+  tmpl=$(pveam available --section system 2>/dev/null | awk '{print $2}' | grep -E '^debian-[0-9]+-standard' | grep "_$(dpkg --print-architecture 2>/dev/null || echo amd64)\." | sort -V | tail -n1)
   [[ -n $tmpl ]] || die "Could not find a Debian template (is the Proxmox host online?)."
   pveam list "$tstore" | grep -q "$tmpl" || pveam download "$tstore" "$tmpl" >/dev/null
   info "Creating container $NEW_CTID (7dtd-discord: 1 CPU, 512 MB RAM, 4 GB disk)…"
