@@ -225,6 +225,13 @@ class Agent:
     async def do_keep(self, progress, name, keep):
         set_backup_keep(self.backup_named(name), keep)
 
+    async def do_delete(self, progress, name):
+        b = self.backup_named(name)
+
+        async def make():
+            remove_backup(b)
+        await self.locked(make)
+
     async def do_read(self, progress, name, pos, size):
         path = self.backup_named(name)["path"]
 

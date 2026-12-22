@@ -536,21 +536,35 @@ def register_7dtd(bot, k):
             text += "\n⚠️ It contains damaged files: %s. Run `/%s repair`." % (", ".join("`%s`" % d for d in b["damaged"]), N)
         await inter.followup.send(embed=ok_embed("World backup made", text, footer=by(inter)))
 
-    @backup.command(name="list", description="Show the world backups kept on the server (admin)")
+    async def world_backups(fresh):
+        return [{"name": b["name"], "time": b["time"], "size": b["size"], "keep": b.get("keep"), "path": b.get("path"),
+                 "extra": " · ".join(x for x in (b["tag"], "\u26A0 %d damaged" % len(b["damaged"]) if b["damaged"] else
+                                                 "\u2705 clean" if b.get("checked", True) else "") if x)}
+                for b in list_backups(bot.cfg) if b["name"] not in gone]
+
+    gone = set()        # just deleted: the helper's next report still has to leave them out
+
+    async def world_delete(b):
+        if not GAME and not bot.world_lock.acquire():
+            raise RuntimeError("a repair, restore or backup is running.")
+        try:
+            await delete_backup(b)
+            gone.add(b["name"])
+        finally:
+            if not GAME:
+                bot.world_lock.release()
+
+    backups = BackupSource(
+        "7 Days to Die backups", world_backups, lambda b: backup_chunks(b, SHARE_PIECE), world_delete,
+        lambda: "a repair, restore or backup is running." if bot.repairing or bot.backing_up or bot.updating else "",
+        "every %gh, the newest %d and one per day for a week" % (bot.cfg.backup_hours, bot.cfg.backup_keep))
+
+    @backup.command(name="list", description="All 7 Days world backups, with download and delete buttons (admin)")
     async def backup_list(inter: discord.Interaction):
         if not await require_admin(inter):
             return
-        items = list_backups(bot.cfg)
-        if not items:
-            await inter.response.send_message(embed=info_embed("\U0001F4BE World backups", "No backups yet. Make one with "
-                                                               "`/%s backup now`." % N), ephemeral=True)
-            return
-        rows = [backup_label(b) for b in items[:25]]
-        total = sum(b["size"] for b in items)
-        await inter.response.send_message(embed=info_embed(
-            "\U0001F4BE World backups (%d, %s)" % (len(items), human_size(total)), "\n".join(rows),
-            footer="\U0001F4CC = kept forever · every %gh · newest %d kept + one per day for a week · %s" % (
-                bot.cfg.backup_hours, bot.cfg.backup_keep, backup_folder(bot.cfg))), ephemeral=True)
+        await inter.response.defer(ephemeral=True)
+        await send_backup_list(bot, inter, backups, by)
 
     @backup.command(name="restore", description="Fix a broken world with a backup: only the damaged parts, or all of it")
     @app_commands.describe(backup="Which backup (\u2705 clean, \U0001F4CC kept; newest first)",

@@ -45,8 +45,8 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.13.0"
-CHANGELOG = "## 2.13.0\n- **The Minecraft seed is in `/mc info`** and in the live info display.\n- **`/mc world new`** (server owner): start a completely new world, random or with a `seed:` you pick. It asks first, and the old world is kept as a backup forever.\n\n## 2.12.2\n- **Minecraft joins, leaves, deaths and advancements show up in the chat channel again.** Newer Paper versions write them differently in the log, so the bot missed them.\n\n## 2.12.1\n- The bot's status always says which game it's about, and is shorter: `🧟 7 Days: 59 deaths` or `⛏ Minecraft: 1,204 blocks mined`.\n- Leftover `/lol` commands are recognised and removed from Discord, also when the first try fails.\n\n## 2.12.0\n- **The League of Legends commands are gone** (`/lol`): nobody used them. The bot is now only about your servers.\n- Commands that no longer exist are removed from Discord too, so they don't stay in the list.\n\n## 2.11.0\n**A new `/help`**\n- One page per game, with buttons: **7 Days to Die**, **Minecraft**, **League of Legends** and **Bot**. No more long menu.\n- Both games have the same layout, so you always know where to look.\n- You only see the commands you can use yourself. Players don't see admin commands any more.\n- Click a command to use it. No typing needed.\n- The start page shows which servers are online.\n\n## 2.10.0\n**Minecraft catches up with 7 Days to Die**\n- **`/mc stats`** is now a full card, from the game's own statistics (also from before the bot was there): time played, mobs killed, deaths, blocks mined, diamonds, distance, advancements, nemesis, badges and a fun fact.\n- **`/mc top`** has 12 leaderboards: time, mobs, deaths, mobs per death, blocks mined, diamonds, distance, advancements, player kills, fish, chat and sessions.\n- **`/mc world`** for admins: `difficulty`, `rule` (PvP, how many players must sleep, death messages) and `save`.\n- **No cheats**: `/mc time` and `/mc weather` are gone.\n- **World backups are uploaded** to the Minecraft backup channel when they fit, like those of 7 Days to Die.\n- The Minecraft info display shows totals of the whole world, and the status line has more Minecraft facts.\n- `/help` has separate Minecraft pages, and a list of handy console commands.\n- When Minecraft refuses a command, the bot now says so instead of showing a green check mark.\n\n## 2.9.1\n- `/bot changelog` now shows the newest update to **everyone** in the channel where you type it.\n- In other Discord servers (like a friend's), updates are posted in the **chat** channel instead of the console channel. Pick another one there with `/bot changelog channel:`.\n\n## 2.9.0\n- **The bot can have its own container**, so it stays online when you switch a game's container off. On the Proxmox host: `bash install.sh --move` (undo: `--move-back`). Settings, channels, stats and the Minecraft connection move along; the world and its backups stay with the game. The old bot is only switched off after the new one has been checked, and comes back by itself if the new one doesn't get online.\n  - Everything under `/7dtd` keeps working: live console, chat, backups (also the uploads), repair, restore, updates and diagnose. A small helper next to the game does the work there. The bot reaches it with an SSH key that can start only that helper; the game console goes through the same connection, so no settings of the game change.\n  - A repair, restore or backup that is running finishes even when the bot restarts or the connection drops.\n- **Switch the containers on and off from Discord**: `/7dtd server off` and `/mc server off` stop the game, save the world and shut the container down (frees its memory); `start` switches it on again. The bot gets a Proxmox key that can only do this, for these containers only.\n- **What's new, in Discord**: after every bot update the bot posts the changelog, in the console channel or in a channel you pick with `/bot changelog channel:`. `/bot changelog` shows it any time.\n- While 7 Days to Die is switched off there are no warnings or failed backups, the info display says *Switched off*, and the status line shows other facts (also when the game is stopped while Minecraft is running).\n- `7dtd link` in the bot's container checks the connections. `/bot settings` shows them too.\n- The installer picks the container template for this computer's processor (it could pick ARM on a normal PC).\n\n## 2.8.0\n- **Minecraft** under `/mc`: the same bot now also manages a Minecraft Java server (Paper or vanilla) that runs in its **own** container. The bot reaches it over the network: RCON for commands, the server list ping for status, and an SSH key that may only run the server's `mcctl` tool (no shell).\n  - Channels per Discord server: `/mc setup console` (live log; admins type Minecraft commands), `chat` (chat, joins, leaves, deaths, advancements, both ways), `info` (live display: address, version, players, whitelist, top players) and `backups`.\n  - `/mc status`, `players`, `info`, `stats`, `top` for everyone; `/mc server start|stop|restart` (warns players first), `cmd`, `announce`, `kick`, `ban`, `unban`, `whitelist add|remove|list|on|off`, `time`, `weather`, `update`, `diagnose` (with Claude) for admins; `/mc op` for Administrators.\n  - Backups every 6 hours (when someone played), `/mc backup now|list|keep`, and `/mc backup restore` for the server owner (always makes a safety backup first).\n  - Says when the Minecraft server is starting, ready, stopped or crashed, and warns when it takes long to start.\n  - Minecraft facts in the bot's status line, Minecraft in `/help` and `/bot settings`.\n- The installer adds the SSH client the bot needs for this.\n- Setting it up: see SETUP-GUIDE.md, Part M. The Minecraft server itself is installed by a separate script, not by this bot.\n\n## 2.7.0\n- **`/7dtd stats`**: a player's stats card. Zombie kills (and rank), deaths and kills per death, time played, level and score, distance travelled, longest session, PvP kills, nemesis and favourite victim, blood moon time and deaths, height records, chat messages, a survivor title, badges and a random fun fact. Without a name it shows you, if your Discord name matches your game name.\n- **`/7dtd top`**: leaderboards for zombie kills, time played, deaths, kills per death, distance, level, player kills, blood moon time and chat messages.\n- The bot now also records distance travelled, PvP kills, score, height records, night and blood moon play time, chat messages and who killed whom. These start counting from this version; kills, deaths, level and play time keep their history.\n\n## 2.6.1\n- `ALLOWED_GUILD_IDS`: the only Discord servers the bot works in. Every one of them gets all commands, each with its own setup; any other server gets nothing (the bot doesn't leave it, so a bot sharing the token keeps working).\n- `OWNER_IDS`: Discord user IDs that always have owner rights in those servers.\n- Each server can have its own shell channel (`/bot shell`); output goes back to the channel the command came from.\n- Backup files are uploaded in every server's backups channel.\n\n## 2.6.0\n- **The bot works fully in more than one Discord server, each with its own setup.** No buttons:\n  - In every server you (the bot's owner) are a member of, all commands work. Each server has its **own** console, chat, info and backups channels and its **own** admin role (`/7dtd setup …`, `/bot admin-role` in that server). Settings of other servers are kept in `guilds.json`; the home server's stay in `config.env`.\n  - The owner or an Administrator of such a server can set up its channels and admin role. Things that affect everything (shell, restoring backups, `/bot update`, the status line, the server address) stay with you.\n  - Game chat, server messages and the info display go to every server; what people type in a server's chat channel goes to the game.\n  - Backup files are only uploaded in the home server; other servers get the report.\n  - Servers you're not in only get `/lol` and `/help`.\n- Removed the \"Make this the home server\" and \"Turn on all commands here\" buttons and `/bot trust-server`.\n\n## 2.5.3\n- Use the bot fully in more than one Discord server. In another server, the bot's owner types `/help` and presses **Turn on all commands here** (undo: `/bot trust-server trusted:False`). Your home server keeps working exactly as before.\n  - Players there get the player commands, people with *Manage Server* there get the admin commands.\n  - Setup, restoring backups, `/bot` and the shell stay with the bot's owner only.\n  - Each channel (console, chat, info, backups, shell) can be in either server: run its `/7dtd setup …` in the server where you want it.\n- Replaces the \"Make this the home server\" button from 2.5.2.\n- `/help` shows channels from another server as text, and hides the shell channel from people who can't use it.\n\n## 2.5.2\n- `/help` in a server that isn't the bot's home now only shows the League commands, also for the bot's owner (it showed the home server's channels).\n- Moving to another Discord server: in that server, `/help` gives the bot's owner a **Make this the home server** button. The game and bot commands move there and leave the old server; the old channels and admin role are forgotten, so you pick them again with `/7dtd setup`.\n\n## 2.5.1\n- **Safe to add the bot to other Discord servers.** Your server is now the bot's home server (`HOME_GUILD_ID`, found by itself). In any other server the bot only has `/lol` and `/help`; owners and admins there get **no** control over the game server, backups or the shell.\n- `/lol leaderboard` shows only the people who linked in that server.\n- An empty `/lol link` now explains how to link instead of unlinking you. To unlink: `/lol link unlink:True`.\n\n## 2.5.0\n- **League of Legends** commands under `/lol`:\n  - `/lol champion` (abilities with cooldowns, tips, how to play against it, build links), `/lol item`, `/lol patch`, `/lol random` (random champion, by class, with a lane).\n  - `/lol teams`: splits everyone in your voice channel (or a list of names) into two random teams, with random lanes and champions if you want, and a **Reroll** button.\n  - With a free Riot API key: `/lol link` your Riot ID, `/lol profile` (rank, best champions, last games), `/lol live` (who's in the game right now), `/lol rotation` (free champions), `/lol leaderboard` (everyone who linked, by Solo/Duo rank).\n- Ready for a big server:\n  - Cooldowns on the heavier commands, and server info is cached for a few seconds, so 100 people can't flood the game console.\n  - Discord → game chat: at most 5 messages per 15 seconds per person (⏳ = too fast), game colour codes are removed, long names and messages are cut short.\n  - A command that fails now gives a clear message instead of \"The application did not respond\".\n  - `/bot` is only shown to people with *Manage Server*.\n- Code split into smaller files (no changes in behaviour).\n\n## 2.4.0\n- `/7dtd backup restore` can now fix a broken world with a backup you pick: **only the damaged map parts** (the rest of the world keeps all progress since the backup, the default) or **the whole world**. It checks first and only stops the server when there is something to fix. A whole-world restore of a backup that is itself damaged is refused.\n- `/7dtd backup keep`: keep a known-good backup forever, so it's never cleaned up.\n- Backups show when they were made and whether they're ✅ clean or ⚠ damaged; 📌 marks kept ones.\n- Automatic world backups now run every 6 hours, also when nobody played (`BACKUP_ONLY_WHEN_PLAYED=true` for the old behaviour).\n- In the container's shell: `7dtd backups` and `7dtd restore <backup|newest> [--whole-world]`.\n- The bot notices a server restart even when the game rewrites its log file under the same name.\n\n## 2.3.0\n- Only the game server commands still start with `/7dtd`. General bot commands moved out, so the bot can do other things later:\n  - `/help` (was `/7dtd help`): every command of the bot, by category.\n  - `/bot update` (was `/7dtd bot-update`), `/bot settings` (was `/7dtd setup show`), `/bot status-line` (was `/7dtd setup status`).\n  - `/bot shell`, `/bot shell-user`, `/bot admin-role` (were under `/7dtd setup`).\n- If another program on the same bot already has a `/help` or `/bot` command, the bot leaves it alone and tells you in the console channel.\n\n## 2.2.0\n- New `/7dtd help`: an overview with categories and a menu to browse them (Server info, Fun, Players & chat, Server control, Fix & backups, Setup, Game console commands, Channels & automatic). It shows which commands you may use, and `category:` jumps straight to one.\n- The bot's status in the member list now shows a new server fact or stat every hour (players online, blood moon, top zombie slayer, total kills…), and the server state when it's offline, starting or stuck.\n- `/7dtd setup status`: turn the status facts on or off and choose how often they change.\n\n"      # filled in by build.sh with the newest entries of CHANGELOG.md
+BOT_VERSION = "2.14.0"
+CHANGELOG = "## 2.14.0\n- **`/7dtd backup list` and `/mc backup list` have buttons now.** You see every backup, page by page.\n- **Get download link**: the bot uploads that backup to a file-sharing site (Gofile) and gives you the link. Only you see it.\n- **Delete**: removes that backup from the server, after asking if you're sure (server owner).\n\n## 2.13.0\n- **The Minecraft seed is in `/mc info`** and in the live info display.\n- **`/mc world new`** (server owner): start a completely new world, random or with a `seed:` you pick. It asks first, and the old world is kept as a backup forever.\n\n## 2.12.2\n- **Minecraft joins, leaves, deaths and advancements show up in the chat channel again.** Newer Paper versions write them differently in the log, so the bot missed them.\n\n## 2.12.1\n- The bot's status always says which game it's about, and is shorter: `🧟 7 Days: 59 deaths` or `⛏ Minecraft: 1,204 blocks mined`.\n- Leftover `/lol` commands are recognised and removed from Discord, also when the first try fails.\n\n## 2.12.0\n- **The League of Legends commands are gone** (`/lol`): nobody used them. The bot is now only about your servers.\n- Commands that no longer exist are removed from Discord too, so they don't stay in the list.\n\n## 2.11.0\n**A new `/help`**\n- One page per game, with buttons: **7 Days to Die**, **Minecraft**, **League of Legends** and **Bot**. No more long menu.\n- Both games have the same layout, so you always know where to look.\n- You only see the commands you can use yourself. Players don't see admin commands any more.\n- Click a command to use it. No typing needed.\n- The start page shows which servers are online.\n\n## 2.10.0\n**Minecraft catches up with 7 Days to Die**\n- **`/mc stats`** is now a full card, from the game's own statistics (also from before the bot was there): time played, mobs killed, deaths, blocks mined, diamonds, distance, advancements, nemesis, badges and a fun fact.\n- **`/mc top`** has 12 leaderboards: time, mobs, deaths, mobs per death, blocks mined, diamonds, distance, advancements, player kills, fish, chat and sessions.\n- **`/mc world`** for admins: `difficulty`, `rule` (PvP, how many players must sleep, death messages) and `save`.\n- **No cheats**: `/mc time` and `/mc weather` are gone.\n- **World backups are uploaded** to the Minecraft backup channel when they fit, like those of 7 Days to Die.\n- The Minecraft info display shows totals of the whole world, and the status line has more Minecraft facts.\n- `/help` has separate Minecraft pages, and a list of handy console commands.\n- When Minecraft refuses a command, the bot now says so instead of showing a green check mark.\n\n## 2.9.1\n- `/bot changelog` now shows the newest update to **everyone** in the channel where you type it.\n- In other Discord servers (like a friend's), updates are posted in the **chat** channel instead of the console channel. Pick another one there with `/bot changelog channel:`.\n\n## 2.9.0\n- **The bot can have its own container**, so it stays online when you switch a game's container off. On the Proxmox host: `bash install.sh --move` (undo: `--move-back`). Settings, channels, stats and the Minecraft connection move along; the world and its backups stay with the game. The old bot is only switched off after the new one has been checked, and comes back by itself if the new one doesn't get online.\n  - Everything under `/7dtd` keeps working: live console, chat, backups (also the uploads), repair, restore, updates and diagnose. A small helper next to the game does the work there. The bot reaches it with an SSH key that can start only that helper; the game console goes through the same connection, so no settings of the game change.\n  - A repair, restore or backup that is running finishes even when the bot restarts or the connection drops.\n- **Switch the containers on and off from Discord**: `/7dtd server off` and `/mc server off` stop the game, save the world and shut the container down (frees its memory); `start` switches it on again. The bot gets a Proxmox key that can only do this, for these containers only.\n- **What's new, in Discord**: after every bot update the bot posts the changelog, in the console channel or in a channel you pick with `/bot changelog channel:`. `/bot changelog` shows it any time.\n- While 7 Days to Die is switched off there are no warnings or failed backups, the info display says *Switched off*, and the status line shows other facts (also when the game is stopped while Minecraft is running).\n- `7dtd link` in the bot's container checks the connections. `/bot settings` shows them too.\n- The installer picks the container template for this computer's processor (it could pick ARM on a normal PC).\n\n## 2.8.0\n- **Minecraft** under `/mc`: the same bot now also manages a Minecraft Java server (Paper or vanilla) that runs in its **own** container. The bot reaches it over the network: RCON for commands, the server list ping for status, and an SSH key that may only run the server's `mcctl` tool (no shell).\n  - Channels per Discord server: `/mc setup console` (live log; admins type Minecraft commands), `chat` (chat, joins, leaves, deaths, advancements, both ways), `info` (live display: address, version, players, whitelist, top players) and `backups`.\n  - `/mc status`, `players`, `info`, `stats`, `top` for everyone; `/mc server start|stop|restart` (warns players first), `cmd`, `announce`, `kick`, `ban`, `unban`, `whitelist add|remove|list|on|off`, `time`, `weather`, `update`, `diagnose` (with Claude) for admins; `/mc op` for Administrators.\n  - Backups every 6 hours (when someone played), `/mc backup now|list|keep`, and `/mc backup restore` for the server owner (always makes a safety backup first).\n  - Says when the Minecraft server is starting, ready, stopped or crashed, and warns when it takes long to start.\n  - Minecraft facts in the bot's status line, Minecraft in `/help` and `/bot settings`.\n- The installer adds the SSH client the bot needs for this.\n- Setting it up: see SETUP-GUIDE.md, Part M. The Minecraft server itself is installed by a separate script, not by this bot.\n\n## 2.7.0\n- **`/7dtd stats`**: a player's stats card. Zombie kills (and rank), deaths and kills per death, time played, level and score, distance travelled, longest session, PvP kills, nemesis and favourite victim, blood moon time and deaths, height records, chat messages, a survivor title, badges and a random fun fact. Without a name it shows you, if your Discord name matches your game name.\n- **`/7dtd top`**: leaderboards for zombie kills, time played, deaths, kills per death, distance, level, player kills, blood moon time and chat messages.\n- The bot now also records distance travelled, PvP kills, score, height records, night and blood moon play time, chat messages and who killed whom. These start counting from this version; kills, deaths, level and play time keep their history.\n\n## 2.6.1\n- `ALLOWED_GUILD_IDS`: the only Discord servers the bot works in. Every one of them gets all commands, each with its own setup; any other server gets nothing (the bot doesn't leave it, so a bot sharing the token keeps working).\n- `OWNER_IDS`: Discord user IDs that always have owner rights in those servers.\n- Each server can have its own shell channel (`/bot shell`); output goes back to the channel the command came from.\n- Backup files are uploaded in every server's backups channel.\n\n## 2.6.0\n- **The bot works fully in more than one Discord server, each with its own setup.** No buttons:\n  - In every server you (the bot's owner) are a member of, all commands work. Each server has its **own** console, chat, info and backups channels and its **own** admin role (`/7dtd setup …`, `/bot admin-role` in that server). Settings of other servers are kept in `guilds.json`; the home server's stay in `config.env`.\n  - The owner or an Administrator of such a server can set up its channels and admin role. Things that affect everything (shell, restoring backups, `/bot update`, the status line, the server address) stay with you.\n  - Game chat, server messages and the info display go to every server; what people type in a server's chat channel goes to the game.\n  - Backup files are only uploaded in the home server; other servers get the report.\n  - Servers you're not in only get `/lol` and `/help`.\n- Removed the \"Make this the home server\" and \"Turn on all commands here\" buttons and `/bot trust-server`.\n\n## 2.5.3\n- Use the bot fully in more than one Discord server. In another server, the bot's owner types `/help` and presses **Turn on all commands here** (undo: `/bot trust-server trusted:False`). Your home server keeps working exactly as before.\n  - Players there get the player commands, people with *Manage Server* there get the admin commands.\n  - Setup, restoring backups, `/bot` and the shell stay with the bot's owner only.\n  - Each channel (console, chat, info, backups, shell) can be in either server: run its `/7dtd setup …` in the server where you want it.\n- Replaces the \"Make this the home server\" button from 2.5.2.\n- `/help` shows channels from another server as text, and hides the shell channel from people who can't use it.\n\n## 2.5.2\n- `/help` in a server that isn't the bot's home now only shows the League commands, also for the bot's owner (it showed the home server's channels).\n- Moving to another Discord server: in that server, `/help` gives the bot's owner a **Make this the home server** button. The game and bot commands move there and leave the old server; the old channels and admin role are forgotten, so you pick them again with `/7dtd setup`.\n\n## 2.5.1\n- **Safe to add the bot to other Discord servers.** Your server is now the bot's home server (`HOME_GUILD_ID`, found by itself). In any other server the bot only has `/lol` and `/help`; owners and admins there get **no** control over the game server, backups or the shell.\n- `/lol leaderboard` shows only the people who linked in that server.\n- An empty `/lol link` now explains how to link instead of unlinking you. To unlink: `/lol link unlink:True`.\n\n## 2.5.0\n- **League of Legends** commands under `/lol`:\n  - `/lol champion` (abilities with cooldowns, tips, how to play against it, build links), `/lol item`, `/lol patch`, `/lol random` (random champion, by class, with a lane).\n  - `/lol teams`: splits everyone in your voice channel (or a list of names) into two random teams, with random lanes and champions if you want, and a **Reroll** button.\n  - With a free Riot API key: `/lol link` your Riot ID, `/lol profile` (rank, best champions, last games), `/lol live` (who's in the game right now), `/lol rotation` (free champions), `/lol leaderboard` (everyone who linked, by Solo/Duo rank).\n- Ready for a big server:\n  - Cooldowns on the heavier commands, and server info is cached for a few seconds, so 100 people can't flood the game console.\n  - Discord → game chat: at most 5 messages per 15 seconds per person (⏳ = too fast), game colour codes are removed, long names and messages are cut short.\n  - A command that fails now gives a clear message instead of \"The application did not respond\".\n  - `/bot` is only shown to people with *Manage Server*.\n- Code split into smaller files (no changes in behaviour).\n\n## 2.4.0\n- `/7dtd backup restore` can now fix a broken world with a backup you pick: **only the damaged map parts** (the rest of the world keeps all progress since the backup, the default) or **the whole world**. It checks first and only stops the server when there is something to fix. A whole-world restore of a backup that is itself damaged is refused.\n- `/7dtd backup keep`: keep a known-good backup forever, so it's never cleaned up.\n- Backups show when they were made and whether they're ✅ clean or ⚠ damaged; 📌 marks kept ones.\n- Automatic world backups now run every 6 hours, also when nobody played (`BACKUP_ONLY_WHEN_PLAYED=true` for the old behaviour).\n- In the container's shell: `7dtd backups` and `7dtd restore <backup|newest> [--whole-world]`.\n- The bot notices a server restart even when the game rewrites its log file under the same name.\n\n## 2.3.0\n- Only the game server commands still start with `/7dtd`. General bot commands moved out, so the bot can do other things later:\n  - `/help` (was `/7dtd help`): every command of the bot, by category.\n  - `/bot update` (was `/7dtd bot-update`), `/bot settings` (was `/7dtd setup show`), `/bot status-line` (was `/7dtd setup status`).\n  - `/bot shell`, `/bot shell-user`, `/bot admin-role` (were under `/7dtd setup`).\n- If another program on the same bot already has a `/help` or `/bot` command, the bot leaves it alone and tells you in the console channel.\n\n## 2.2.0\n- New `/7dtd help`: an overview with categories and a menu to browse them (Server info, Fun, Players & chat, Server control, Fix & backups, Setup, Game console commands, Channels & automatic). It shows which commands you may use, and `category:` jumps straight to one.\n- The bot's status in the member list now shows a new server fact or stat every hour (players online, blood moon, top zombie slayer, total kills…), and the server state when it's offline, starting or stuck.\n- `/7dtd setup status`: turn the status facts on or off and choose how often they change.\n\n"      # filled in by build.sh with the newest entries of CHANGELOG.md
 
 # --------------------------------------------------------------------------- config
 
@@ -701,6 +701,21 @@ async def keep_backup(backup, keep):
         await GAME.call("keep", name=backup["name"], keep=bool(keep))
     else:
         set_backup_keep(backup, keep)
+
+
+async def delete_backup(backup):
+    if GAME:
+        await GAME.call("delete", name=backup["name"])
+    else:
+        remove_backup(backup)
+
+
+def remove_backup(backup):
+    os.remove(backup["path"])
+    try:
+        os.remove(backup["path"] + ".json")
+    except OSError:
+        pass
 
 
 def set_backup_keep(backup, keep):
@@ -1748,6 +1763,13 @@ class Agent:
 
     async def do_keep(self, progress, name, keep):
         set_backup_keep(self.backup_named(name), keep)
+
+    async def do_delete(self, progress, name):
+        b = self.backup_named(name)
+
+        async def make():
+            remove_backup(b)
+        await self.locked(make)
 
     async def do_read(self, progress, name, pos, size):
         path = self.backup_named(name)["path"]
@@ -4430,7 +4452,7 @@ def register_help(bot, k):
                 ("%s kick|%s ban|%s unban" % (c, c, c), "Remove someone, or let them back in")] + players_extra)] + middle + [
             ("\U0001F4BE World backups", ADMIN, [
                 (c + " backup now", "Make one right now"),
-                (c + " backup list", "See all backups"),
+                (c + " backup list", "See all backups, download or delete them"),
                 (c + " backup keep", "Never delete this one"),
                 (c + " backup restore", "Put a backup back")]),
             ("\U0001F6E0 Something wrong?", ADMIN, [
@@ -4613,6 +4635,240 @@ def register_help(bot, k):
         await inter.response.send_message(embed=show(inter, key), view=HelpMenu(inter, key), ephemeral=True)
 
     bot.help_commands, bot.help_shown = help_commands, set(WHO)
+# --------------------------------------------------------------------------- the backup list with buttons, and download links
+# The list is the same for both games; each gives a BackupSource. "Download" uploads the backup to a file-sharing site
+# (Gofile; when that fails Litterbox, then temp.sh) and answers with the link. No accounts or keys are needed.
+
+SHARE_PIECE = 1024 * 1024
+
+
+class BackupSource:
+    """What the list needs to know about a game's backups."""
+
+    def __init__(self, title, items, pieces, delete, busy, note):
+        self.title = title         # shown on top
+        self.items = items         # async (fresh) -> [{"name", "time", "size", "keep", "extra"}], newest first
+        self.pieces = pieces       # (item) -> async iterator of (number, bytes)
+        self.delete = delete       # async (item): raises RuntimeError with the reason
+        self.busy = busy           # () -> text while something else uses the backups, or ""
+        self.note = note           # small text at the bottom
+        self.sharing = None        # name of the backup that is being uploaded
+
+
+def share_sites():
+    """[(name, how long the file stays, biggest size, url, form fields, name of the file field, link from the answer)]"""
+    def gofile(text):
+        d = json.loads(text)
+        if d.get("status") != "ok":
+            raise ValueError(str(d.get("status"))[:100])
+        return d["data"]["downloadPage"]
+    return [
+        ("Gofile", "Gofile deletes it when nobody downloads it for a while", None,
+         "https://upload.gofile.io/uploadfile", {}, "file", gofile),
+        ("Litterbox", "the link works for 3 days", 1000 ** 3,
+         "https://litterbox.catbox.moe/resources/internals/api.php",
+         {"reqtype": "fileupload", "time": "72h"}, "fileToUpload", str.strip),
+        ("temp.sh", "the link works for 3 days", 2 * 1000 ** 3, "https://temp.sh/upload", {}, "file", str.strip),
+    ]
+
+
+async def share_file(name, size, pieces, progress=None, sites=None):
+    """Upload a file that comes in pieces. pieces() starts it from the beginning.
+    -> (link, site, how long it stays); RuntimeError when no site took it."""
+    import aiohttp
+    problems = []
+    for site, stays, most, url, fields, field, link_of in sites or share_sites():
+        if most and size > most:
+            problems.append("%s: the backup is too big for it" % site)
+            continue
+        edge = "----backup%s" % os.urandom(12).hex()
+        head = "".join('--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n' % (edge, k, v)
+                       for k, v in fields.items())
+        head += ('--%s\r\nContent-Disposition: form-data; name="%s"; filename="%s"\r\n'
+                 'Content-Type: application/octet-stream\r\n\r\n' % (edge, field, name))
+        head, tail = head.encode(), ("\r\n--%s--\r\n" % edge).encode()
+        broken = []
+
+        async def body():
+            yield head
+            sent = 0
+            source = pieces()
+            try:
+                async for _, data in source:
+                    sent += len(data)
+                    yield data
+                    if progress:
+                        await progress(site, sent)
+                if sent != size:
+                    raise RuntimeError("the backup file ended early")
+            except Exception as ex:
+                broken.append(ex)          # our side, not the site's: another site won't help
+                raise
+            finally:
+                await source.aclose()
+            yield tail
+        try:
+            limits = aiohttp.ClientTimeout(total=6 * 3600, connect=30, sock_read=600)
+            async with aiohttp.ClientSession(timeout=limits, headers={"User-Agent": "backup-bot"}) as http:
+                async with http.post(url, data=body(), headers={
+                        "Content-Type": "multipart/form-data; boundary=" + edge,
+                        "Content-Length": str(len(head) + size + len(tail))}) as r:
+                    text = (await r.content.read(65536)).decode(errors="replace")
+                    if r.status != 200:
+                        raise ValueError("it answered %d" % r.status)
+                    link = link_of(text)
+                    if not re.fullmatch(r"https://[\w.-]+/[\w./?=&%~+-]+", link):
+                        raise ValueError("it gave no link")
+                    return link, site, stays
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, KeyError, TypeError, RuntimeError) as ex:
+            if broken:
+                raise RuntimeError("Couldn't read the backup: %s" % (broken[0] or type(broken[0]).__name__))
+            log.warning("Uploading %s to %s failed: %r", name, site, ex)
+            problems.append("%s: %s" % (site, str(ex)[:150] or type(ex).__name__))
+    raise RuntimeError("No upload site took the file.\n" + "\n".join("• " + p for p in problems))
+
+
+async def send_backup_list(bot, inter, source, by):
+    """Answer a command (already deferred, only the user sees it) with the list."""
+    ui, PER_PAGE = discord.ui, 5
+    may_download, may_delete = bot.is_home_admin(inter.user), bot.is_owner(inter.user)
+
+    class Press(ui.Button):
+        def __init__(self, do, **look):
+            super().__init__(**look)
+            self.do = do
+
+        async def callback(self, inter):
+            await self.do(inter)
+
+    class Screen(ui.LayoutView):
+        def __init__(self, colour, *parts):
+            super().__init__(timeout=840)          # Discord lets us change the message for 15 minutes
+            self.add_item(ui.Container(*parts, accent_colour=colour))
+            self.last = None
+
+        async def interaction_check(self, inter):
+            self.last = inter
+            return True
+
+        async def on_timeout(self):
+            for x in self.walk_children():
+                if isinstance(x, ui.Button):
+                    x.disabled = True
+            try:
+                await (self.last or first).edit_original_response(view=self)
+            except discord.HTTPException:
+                pass
+    first = inter
+
+    async def exists(b):
+        return any(x["name"] == b["name"] for x in await source.items(True))
+
+    def line(b):
+        return "%s**%s** · %s ago · %s%s\n-# %s" % (
+            "\U0001F4CC " if b["keep"] else "", time.strftime("%d %b %Y, %H:%M", time.localtime(b["time"])),
+            ago(time.time() - b["time"]), human_size(b["size"]), " · " + b["extra"] if b["extra"] else "", b["name"])
+
+    async def list_screen(page=0, fresh=True, said=""):
+        items = await source.items(fresh)
+        pages = max(1, -(-len(items) // PER_PAGE))
+        page = min(max(page, 0), pages - 1)
+        parts = [ui.TextDisplay("## \U0001F4BE %s\n%s%s" % (source.title, said + "\n" if said else "", (
+            "**%d** backups · **%s** in total" % (len(items), human_size(sum(b["size"] for b in items)))
+            if items else "No backups yet.")))]
+        for b in items[page * PER_PAGE:(page + 1) * PER_PAGE]:
+            parts += [ui.Separator(), ui.TextDisplay(line(b))]
+            buttons = []
+            if may_download:
+                buttons.append(Press(lambda i, b=b: download(i, b), label="Get download link", emoji="⬇",
+                                     style=discord.ButtonStyle.primary))
+            if may_delete:
+                buttons.append(Press(lambda i, b=b: ask_delete(i, b, page), label="Delete", emoji="\U0001F5D1",
+                                     style=discord.ButtonStyle.danger))
+            if buttons:
+                parts.append(ui.ActionRow(*buttons))
+        parts.append(ui.Separator())
+        if pages > 1:
+            parts.append(ui.ActionRow(
+                Press(lambda i: turn(i, page - 1), label="Newer", emoji="◀", disabled=page == 0),
+                Press(lambda i: turn(i, page), label="Page %d of %d" % (page + 1, pages), disabled=True),
+                Press(lambda i: turn(i, page + 1), label="Older", emoji="▶", disabled=page == pages - 1)))
+        parts.append(ui.TextDisplay("-# \U0001F4CC = kept forever · %s" % source.note))
+        return Screen(discord.Colour(TEAL), *parts)
+
+    async def turn(inter, page):
+        await inter.response.edit_message(view=await list_screen(page, fresh=False))
+
+    async def ask_delete(inter, b, page):
+        async def yes(inter):
+            await inter.response.defer()
+            busy = source.busy()
+            if source.sharing == b["name"]:
+                said = "⚠ This backup is being uploaded right now. Delete it when that's done."
+            elif busy:
+                said = "⚠ Not deleted: %s Try again in a moment." % busy
+            elif not await exists(b):
+                said = "That backup was already gone."
+            else:
+                try:
+                    await source.delete(b)
+                    log.info("Backup %s deleted %s", b["name"], by(inter))
+                    said = "\U0001F5D1 Deleted `%s`." % b["name"]
+                except Exception as ex:
+                    log.warning("Could not delete backup %s", b["name"], exc_info=True)
+                    said = "⚠ Not deleted: %s" % (str(ex)[:300] or type(ex).__name__)
+            await inter.edit_original_response(view=await list_screen(page, said=said))
+        left = len(await source.items(False)) - 1
+        await inter.response.edit_message(view=Screen(discord.Colour(RED), ui.TextDisplay(
+            "## \U0001F5D1 Delete this backup?\n%s\n\n%s%sThis can't be undone." % (
+                line(b), "\U0001F4CC It's marked to be **kept forever**.\n" if b["keep"] else "",
+                "⚠ It's your **only** backup.\n" if left <= 0 else "")), ui.ActionRow(
+            Press(yes, label="Delete it", emoji="\U0001F5D1", style=discord.ButtonStyle.danger),
+            Press(lambda i: turn(i, page), label="Back"))))
+
+    async def download(inter, b):
+        if source.sharing:
+            await inter.response.send_message(embed=info_embed("Wait a moment", "`%s` is still being uploaded." % (
+                source.sharing)), ephemeral=True)
+            return
+        source.sharing, shown = b["name"], [time.monotonic()]
+        try:
+            await inter.response.send_message(embed=embed("⬆ Uploading the backup…", "`%s` · %s" % (
+                b["name"], human_size(b["size"])), ORANGE), ephemeral=True)
+
+            async def progress(site, sent):
+                if time.monotonic() - shown[0] < 8:
+                    return
+                shown[0] = time.monotonic()
+                try:
+                    await inter.edit_original_response(embed=embed("⬆ Uploading the backup…", (
+                        "`%s`\n**%d%%** of %s · to %s") % (b["name"], 100 * sent / max(b["size"], 1),
+                                                           human_size(b["size"]), site), ORANGE))
+                except discord.HTTPException:
+                    pass                           # after 15 minutes: the link comes as a private message
+            try:
+                if not await exists(b):
+                    raise RuntimeError("That backup no longer exists. Open the list again.")
+                link, site, stays = await share_file(b["name"], b["size"], lambda: source.pieces(b), progress)
+                log.info("Backup %s uploaded to %s %s", b["name"], site, by(inter))
+                e = embed("⬇ Your backup is ready to download", (
+                    "**%s**\n\n`%s` · %s\nOn %s: %s.\n\n⚠ Anyone with this link can download the world.") % (
+                    link, b["name"], human_size(b["size"]), site, stays), GREEN)
+            except Exception as ex:
+                log.warning("Backup download link failed", exc_info=True)
+                e = err_embed((str(ex) or type(ex).__name__)[:1500],
+                              "Couldn't make a download link")
+        finally:
+            source.sharing = None
+        for send in (inter.edit_original_response, inter.user.send):
+            try:
+                await send(embed=e)
+                return
+            except discord.HTTPException:
+                continue
+        log.warning("Could not tell %s about the download link", inter.user.id)
+
+    await inter.followup.send(view=await list_screen(), ephemeral=True)
 # --------------------------------------------------------------------------- /7dtd: the game server
 
 
@@ -5151,21 +5407,35 @@ def register_7dtd(bot, k):
             text += "\n⚠️ It contains damaged files: %s. Run `/%s repair`." % (", ".join("`%s`" % d for d in b["damaged"]), N)
         await inter.followup.send(embed=ok_embed("World backup made", text, footer=by(inter)))
 
-    @backup.command(name="list", description="Show the world backups kept on the server (admin)")
+    async def world_backups(fresh):
+        return [{"name": b["name"], "time": b["time"], "size": b["size"], "keep": b.get("keep"), "path": b.get("path"),
+                 "extra": " · ".join(x for x in (b["tag"], "\u26A0 %d damaged" % len(b["damaged"]) if b["damaged"] else
+                                                 "\u2705 clean" if b.get("checked", True) else "") if x)}
+                for b in list_backups(bot.cfg) if b["name"] not in gone]
+
+    gone = set()        # just deleted: the helper's next report still has to leave them out
+
+    async def world_delete(b):
+        if not GAME and not bot.world_lock.acquire():
+            raise RuntimeError("a repair, restore or backup is running.")
+        try:
+            await delete_backup(b)
+            gone.add(b["name"])
+        finally:
+            if not GAME:
+                bot.world_lock.release()
+
+    backups = BackupSource(
+        "7 Days to Die backups", world_backups, lambda b: backup_chunks(b, SHARE_PIECE), world_delete,
+        lambda: "a repair, restore or backup is running." if bot.repairing or bot.backing_up or bot.updating else "",
+        "every %gh, the newest %d and one per day for a week" % (bot.cfg.backup_hours, bot.cfg.backup_keep))
+
+    @backup.command(name="list", description="All 7 Days world backups, with download and delete buttons (admin)")
     async def backup_list(inter: discord.Interaction):
         if not await require_admin(inter):
             return
-        items = list_backups(bot.cfg)
-        if not items:
-            await inter.response.send_message(embed=info_embed("\U0001F4BE World backups", "No backups yet. Make one with "
-                                                               "`/%s backup now`." % N), ephemeral=True)
-            return
-        rows = [backup_label(b) for b in items[:25]]
-        total = sum(b["size"] for b in items)
-        await inter.response.send_message(embed=info_embed(
-            "\U0001F4BE World backups (%d, %s)" % (len(items), human_size(total)), "\n".join(rows),
-            footer="\U0001F4CC = kept forever · every %gh · newest %d kept + one per day for a week · %s" % (
-                bot.cfg.backup_hours, bot.cfg.backup_keep, backup_folder(bot.cfg))), ephemeral=True)
+        await inter.response.defer(ephemeral=True)
+        await send_backup_list(bot, inter, backups, by)
 
     @backup.command(name="restore", description="Fix a broken world with a backup: only the damaged parts, or all of it")
     @app_commands.describe(backup="Which backup (\u2705 clean, \U0001F4CC kept; newest first)",
@@ -5605,7 +5875,7 @@ def register_bot(bot, k):
 #   * SSH (MC_SSH, MC_SSH_KEY)   the live log (chat, joins, deaths), start/stop/restart, backups, updates.
 #     The bot's key may only run the server's `mcctl` tool (a forced command set up on the Minecraft side):
 #       mcctl status | start | stop | restart | log [lines] | backup [tag] | backups | keep <name>
-#             restore <name> | new-world [seed] | fetch <name> | players | update | properties | diag
+#             restore <name> | new-world [seed] | fetch <name> | delete <name> | players | update | properties | diag
 # How the Minecraft server itself is installed is not part of this bot.
 
 import json as _json
@@ -7355,21 +7625,27 @@ def register_mc(bot, k):
         ok, text = await mc.run_backup("manual", by(inter))
         await inter.followup.send(embed=ok_embed("Backup made", text) if ok else err_embed(text, "Backup failed"))
 
-    @backup.command(name="list", description="The Minecraft world backups (admin)")
+    async def mc_backups(fresh):
+        return [{"name": b["name"], "time": b["time"], "size": b["size"], "keep": b["kept"], "extra": ""}
+                for b in await mc.load_backups(max_age=0 if fresh else 60)]
+
+    async def mc_delete(b):
+        rc, out = await mc.ssh("delete", b["name"], timeout=30)
+        mc._backups_at = 0
+        if rc != 0:
+            raise RuntimeError("the Minecraft server's tool is too old for this. It updates by itself every 3 hours."
+                               if "not allowed" in out else out.strip()[-300:] or "exit %s" % rc)
+
+    backups = BackupSource(
+        "Minecraft backups", mc_backups, lambda b: mc.backup_parts(b["name"], b["size"], SHARE_PIECE), mc_delete,
+        lambda: "a %s is running." % mc.busy if mc.busy else "", "every %gh when someone played" % bot.cfg.mc_backup_hours)
+
+    @backup.command(name="list", description="All Minecraft world backups, with download and delete buttons (admin)")
     async def backup_list(inter: discord.Interaction):
         if not await require_admin(inter):
             return
         await inter.response.defer(ephemeral=True)
-        items = await mc.load_backups(max_age=0)
-        if not items:
-            await inter.followup.send(embed=info_embed("\U0001F4BE Minecraft backups", "No backups yet%s." % (
-                " (SSH: %s)" % mc.ssh_error if mc.ssh_error else "")), ephemeral=True)
-            return
-        lines = ["%s`%s` · %s · %s ago" % ("\U0001F4CC " if b["kept"] else "", b["name"], human_size(b["size"]),
-                                           ago(time.time() - b["time"])) for b in items[:30]]
-        await inter.followup.send(embed=info_embed("\U0001F4BE Minecraft backups (%d)" % len(items), "\n".join(lines),
-                                                   footer="\U0001F4CC = kept forever · every %gh" % bot.cfg.mc_backup_hours),
-                                  ephemeral=True)
+        await send_backup_list(bot, inter, backups, by)
 
     @backup.command(name="keep", description="Keep a known-good Minecraft backup forever (admin)")
     @app_commands.autocomplete(backup=backup_autocomplete)

@@ -254,7 +254,7 @@ install_game_side() {
   fi
   chmod 600 "$f"
   [[ -x $py ]] || die "The Python environment in $APP_DIR is missing."
-  "$py" -c 'import discord' 2>/dev/null || "$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check "discord.py>=2.3,<3"
+  "$py" -c 'import discord' 2>/dev/null || "$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check "discord.py>=2.6,<3"
   if ! "$py" "$APP_DIR/bot.py" --cli help "$f" >/dev/null; then
     [[ -f "$APP_DIR/bot.py.prev" ]] && cp -f "$APP_DIR/bot.py.prev" "$APP_DIR/bot.py"
     die "The new version doesn't run here; the previous one was put back."
@@ -1124,7 +1124,7 @@ RUN_USER=root
 
 info "Installing discord.py (Python virtual environment)"
 [[ -x "$APP_DIR/venv/bin/python" ]] || python3 -m venv "$APP_DIR/venv"
-"$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check --upgrade "discord.py>=2.3,<3"
+"$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check --upgrade "discord.py>=2.6,<3"
 "$APP_DIR/venv/bin/pip" install -q --disable-pip-version-check --upgrade "anthropic>=2.19" \
   || warn "Couldn't install the Claude package: /7dtd diagnose will work without Claude's explanation."
 write_cli "$APP_DIR/config.env"

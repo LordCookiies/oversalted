@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.14.0
+- **`/7dtd backup list` and `/mc backup list` have buttons now.** You see every backup, page by page.
+- **Get download link**: the bot uploads that backup to a file-sharing site (Gofile) and gives you the link. Only you see it.
+- **Delete**: removes that backup from the server, after asking if you're sure (server owner).
+
 ## 2.13.0
 - **The Minecraft seed is in `/mc info`** and in the live info display.
 - **`/mc world new`** (server owner): start a completely new world, random or with a `seed:` you pick. It asks first, and the old world is kept as a backup forever.

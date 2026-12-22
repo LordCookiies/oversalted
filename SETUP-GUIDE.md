@@ -71,7 +71,7 @@ The bot's status in the member list shows a new fact or stat about the server ev
 
 ### B4. Quick test
 - `/7dtd info`: shows the card.
-- `/7dtd backup list`: shows your backup.
+- `/7dtd backup list`: shows your backup, with buttons to download or delete it.
 - `/7dtd diagnose`: runs a health check (with Claude's explanation once Part C is done).
 
 ---
@@ -141,6 +141,13 @@ The damaged files are never deleted. They're moved to `/opt/7dtd-discord/world-b
 - **Discord:** each backup is posted in your backups channel. The file is uploaded when it fits: Discord allows **10 MB per file** (50 MB or 100 MB with server boosts). The bot splits it into up to 8 parts. A big world is usually larger than that; then only the report is posted and the file stays on the server.
 - **Each backup shows** when it was made and whether it's ✅ clean or ⚠ damaged. 📌 = kept forever.
 - **Keep a good one forever:** when you know the world is fine, run `/7dtd backup keep` and pick that backup. It's never deleted automatically, so you always have a clean world to go back to.
+
+### Download or delete a backup
+`/7dtd backup list` and `/mc backup list` show every backup (only you see the list). Under each one:
+- **⬇ Get download link** (home server's Administrators): the bot uploads that backup to **Gofile**, a file-sharing site, and gives you the link. If Gofile doesn't work it tries Litterbox (up to 1 GB) and temp.sh (up to 2 GB); those links work for 3 days. Anyone with the link can download the world, so only share it with people you trust.
+- **🗑 Delete** (server owner): removes it from the server. The bot asks if you're sure.
+
+`.tar.gz` and `.tar.zst` files open in Windows 11 itself. A big backup can take a while; if it takes longer than 15 minutes, the bot sends you the link in a private message.
 
 ### Fix a broken world with a backup
 `/7dtd backup restore` (server owner only), then pick a backup from the list (✅ clean ones are best). Choose **what**:

@@ -157,7 +157,7 @@ def register_help(bot, k):
                 ("%s kick|%s ban|%s unban" % (c, c, c), "Remove someone, or let them back in")] + players_extra)] + middle + [
             ("\U0001F4BE World backups", ADMIN, [
                 (c + " backup now", "Make one right now"),
-                (c + " backup list", "See all backups"),
+                (c + " backup list", "See all backups, download or delete them"),
                 (c + " backup keep", "Never delete this one"),
                 (c + " backup restore", "Put a backup back")]),
             ("\U0001F6E0 Something wrong?", ADMIN, [

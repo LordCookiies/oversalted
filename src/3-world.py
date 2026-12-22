@@ -315,6 +315,21 @@ async def keep_backup(backup, keep):
         set_backup_keep(backup, keep)
 
 
+async def delete_backup(backup):
+    if GAME:
+        await GAME.call("delete", name=backup["name"])
+    else:
+        remove_backup(backup)
+
+
+def remove_backup(backup):
+    os.remove(backup["path"])
+    try:
+        os.remove(backup["path"] + ".json")
+    except OSError:
+        pass
+
+
 def set_backup_keep(backup, keep):
     """Mark a backup as one to keep forever (a known-good world), or not."""
     p = backup["path"] + ".json"

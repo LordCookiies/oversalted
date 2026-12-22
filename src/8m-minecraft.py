@@ -5,7 +5,7 @@
 #   * SSH (MC_SSH, MC_SSH_KEY)   the live log (chat, joins, deaths), start/stop/restart, backups, updates.
 #     The bot's key may only run the server's `mcctl` tool (a forced command set up on the Minecraft side):
 #       mcctl status | start | stop | restart | log [lines] | backup [tag] | backups | keep <name>
-#             restore <name> | new-world [seed] | fetch <name> | players | update | properties | diag
+#             restore <name> | new-world [seed] | fetch <name> | delete <name> | players | update | properties | diag
 # How the Minecraft server itself is installed is not part of this bot.
 
 import json as _json
@@ -1755,21 +1755,27 @@ def register_mc(bot, k):
         ok, text = await mc.run_backup("manual", by(inter))
         await inter.followup.send(embed=ok_embed("Backup made", text) if ok else err_embed(text, "Backup failed"))
 
-    @backup.command(name="list", description="The Minecraft world backups (admin)")
+    async def mc_backups(fresh):
+        return [{"name": b["name"], "time": b["time"], "size": b["size"], "keep": b["kept"], "extra": ""}
+                for b in await mc.load_backups(max_age=0 if fresh else 60)]
+
+    async def mc_delete(b):
+        rc, out = await mc.ssh("delete", b["name"], timeout=30)
+        mc._backups_at = 0
+        if rc != 0:
+            raise RuntimeError("the Minecraft server's tool is too old for this. It updates by itself every 3 hours."
+                               if "not allowed" in out else out.strip()[-300:] or "exit %s" % rc)
+
+    backups = BackupSource(
+        "Minecraft backups", mc_backups, lambda b: mc.backup_parts(b["name"], b["size"], SHARE_PIECE), mc_delete,
+        lambda: "a %s is running." % mc.busy if mc.busy else "", "every %gh when someone played" % bot.cfg.mc_backup_hours)
+
+    @backup.command(name="list", description="All Minecraft world backups, with download and delete buttons (admin)")
     async def backup_list(inter: discord.Interaction):
         if not await require_admin(inter):
             return
         await inter.response.defer(ephemeral=True)
-        items = await mc.load_backups(max_age=0)
-        if not items:
-            await inter.followup.send(embed=info_embed("\U0001F4BE Minecraft backups", "No backups yet%s." % (
-                " (SSH: %s)" % mc.ssh_error if mc.ssh_error else "")), ephemeral=True)
-            return
-        lines = ["%s`%s` · %s · %s ago" % ("\U0001F4CC " if b["kept"] else "", b["name"], human_size(b["size"]),
-                                           ago(time.time() - b["time"])) for b in items[:30]]
-        await inter.followup.send(embed=info_embed("\U0001F4BE Minecraft backups (%d)" % len(items), "\n".join(lines),
-                                                   footer="\U0001F4CC = kept forever · every %gh" % bot.cfg.mc_backup_hours),
-                                  ephemeral=True)
+        await send_backup_list(bot, inter, backups, by)
 
     @backup.command(name="keep", description="Keep a known-good Minecraft backup forever (admin)")
     @app_commands.autocomplete(backup=backup_autocomplete)
