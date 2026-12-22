@@ -681,7 +681,7 @@ ct_set_conf() { # ct_set_conf CTID KEY VALUE — like set_conf, in a container's
 }
 
 # what the bot remembers: settings, channels, stats, the key to the Minecraft server. (World backups stay with the game.)
-STATE_FILES="config.env guilds.json stats.json commands-owned.json minecraft_key minecraft_key.pub minecraft_known_hosts minecraft-stats.json"
+STATE_FILES="config.env guilds.json stats.json commands-owned.json minecraft_key minecraft_key.pub minecraft_known_hosts minecraft-stats.json changelog-posted"
 copy_state() { # copy_state FROM TO
   local t; t=$(mktemp); chmod 600 "$t"
   pct exec "$1" -- sh -c "cd $APP_DIR && tar -cf - \$(ls $STATE_FILES 2>/dev/null)" >"$t"

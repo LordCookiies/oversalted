@@ -145,7 +145,7 @@ def register_help(bot, k):
         return ["%s %s" % (B, x) for x in names]
     HELP_CATEGORIES = [
         ("general", "\U0001F916", "Bot & general", "Help, settings, permissions, shell, bot updates",
-         [H] + bc("settings", "status-line", "admin-role", "shell", "shell-user", "update")),
+         [H] + bc("settings", "changelog", "status-line", "admin-role", "shell", "shell-user", "update")),
         ("info", "\U0001F4CA", "Server info & stats", "Is it up, who's on, how to join, player stats and leaderboards",
          g("status", "players", "info", "stats", "top")),
         ("fun", "\U0001F3AE", "Fun", "Chickens, hordes, supply drops and slaps",

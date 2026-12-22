@@ -407,6 +407,23 @@ def changes_since(changelog, current, limit=1000):
     return text if len(text) <= limit else text[:limit].rsplit("\n", 1)[0] + "\n…"
 
 
+def changelog_embeds(since=""):
+    """What's new in this version (and in the ones skipped since `since`), as embeds."""
+    versions = re.findall(r"(?m)^## (\d+(?:\.\d+)+)", CHANGELOG)
+    if not since:                        # not known: only this version
+        since = versions[1] if len(versions) > 1 else "0"
+    text = changes_since(CHANGELOG, since, limit=9000)
+    if version_tuple(since) >= version_tuple(BOT_VERSION) or not text:
+        return []
+    first = "**v%s**\n" % BOT_VERSION
+    if text.startswith(first) and text.count("\n**v") == 0:
+        text = text[len(first):]         # one version: it's in the title already
+    out = [embed("\U0001F195 Bot updated to v%s" % BOT_VERSION if i == 0 else None, part, TEAL)
+           for i, part in enumerate(chunk_lines(text.split("\n"), EMBED_TEXT_LIMIT))]
+    out[-1].set_footer(text="Everything the bot can do: /help")
+    return out
+
+
 # --------------------------------------------------------------------------- shell channel
 
 SHELL_MARK = "__7DTD_SHELL_DONE__"
@@ -497,7 +514,7 @@ class GuildSettings:
     config.env). Same attribute names and save() as Config, so code can use either."""
     KEYS = {"CONSOLE_CHANNEL_ID": "console_channel", "CHAT_CHANNEL_ID": "chat_channel",
             "INFO_CHANNEL_ID": "info_channel", "INFO_MESSAGE_ID": "info_message", "SHELL_CHANNEL_ID": "shell_channel",
-            "BACKUP_CHANNEL_ID": "backup_channel", "ADMIN_ROLE_ID": "admin_role",
+            "BACKUP_CHANNEL_ID": "backup_channel", "CHANGELOG_CHANNEL_ID": "changelog_channel", "ADMIN_ROLE_ID": "admin_role",
             "MC_CONSOLE_CHANNEL_ID": "mc_console_channel", "MC_CHAT_CHANNEL_ID": "mc_chat_channel",
             "MC_INFO_CHANNEL_ID": "mc_info_channel", "MC_INFO_MESSAGE_ID": "mc_info_message",
             "MC_BACKUP_CHANNEL_ID": "mc_backup_channel"}
@@ -610,6 +627,10 @@ class Bridge(discord.Client):
                 self.owner_ids = {info.owner.id} | self.cfg.extra_owners
         except Exception:
             log.warning("Could not read the bot's owner", exc_info=True)
+        try:
+            await self.post_changelog()
+        except Exception:
+            log.warning("Could not post the changelog", exc_info=True)
         if not (self.cfg.console_channel or self.cfg.chat_channel):
             log.warning("No channels configured yet: use /%s setup in Discord", self.cfg.command_name)
         for name, cid in (("console", self.cfg.console_channel), ("chat", self.cfg.chat_channel),
@@ -1311,6 +1332,41 @@ class Bridge(discord.Client):
                 pass
         return embed("✅ Update installed", details, GREEN, footer=by_text)
 
+    # ---- what's new
+    CHANGELOG_FILE = "changelog-posted"  # the version whose changelog was posted last
+
+    def changelog_channels(self):
+        """In every server: its changelog channel, or else its console channel."""
+        out = {}
+        for st in self.all_settings():
+            ch = self.channel(st.changelog_channel, "changelog") or self.channel(st.console_channel, "console")
+            if ch is not None:
+                out[ch.id] = ch
+        return list(out.values())
+
+    def changelog_due(self):
+        return read_small(os.path.join(APP_DIR, self.CHANGELOG_FILE)) != BOT_VERSION
+
+    async def post_changelog(self):
+        """After every update: say what's new, once."""
+        if not self.changelog_due() or getattr(self, "_posting_changelog", False):
+            return
+        self._posting_changelog = True
+        try:
+            path = os.path.join(APP_DIR, self.CHANGELOG_FILE)
+            embeds = changelog_embeds(read_small(path))
+            sent = not embeds            # e.g. back on an older version: nothing to tell
+            for ch in self.changelog_channels() if embeds else ():
+                try:
+                    await send_embeds(ch, embeds)
+                    sent = True
+                except discord.HTTPException:
+                    log.warning("Could not post the changelog in channel %s", ch.id, exc_info=True)
+            if sent:                     # no channel yet: try again at the next start
+                write_small(path, BOT_VERSION)
+        finally:
+            self._posting_changelog = False
+
     # ---- bot self-update
     async def report_self_update(self):
         """Runs at start: say whether a self-update worked, and tell self-update.sh we're up."""
@@ -1342,6 +1398,8 @@ class Bridge(discord.Client):
                 pass
         ch = self.get_channel(int(cid)) if cid.isdigit() else None
         ch = ch or self.channel(self.cfg.console_channel, "console")
+        if version == BOT_VERSION and self.changelog_due() and ch in self.changelog_channels():
+            return      # the changelog, posted there in a moment, says the same and more
         if ch:
             try:
                 await ch.send(embed=e)
@@ -1420,9 +1478,8 @@ class Bridge(discord.Client):
                         if ch:
                             await ch.send(embed=embed(
                                 "\U0001F916 Bot update v%s %s" % (latest, "— installing" if auto else "available"),
-                                "%s\n\n%s" % (notes or "*(no notes)*",
-                                              "The bot restarts in a moment." if auto else
-                                              "Run `/%s update` to install it." % self.cfg.bot_command),
+                                "The bot restarts in a moment and then posts what's new." if auto else
+                                "%s\n\nRun `/%s update` to install it." % (notes or "*(no notes)*", self.cfg.bot_command),
                                 TEAL, footer="installed: v%s" % BOT_VERSION))
                         if auto:
                             await self.install_bot_update(latest, ch.id if ch else 0)

@@ -412,6 +412,7 @@ What moves: the token, channels, settings, player stats and the Minecraft connec
 | `/7dtd server start` 🔒 | Switches the container on when it's off, then starts the game |
 | `/mc server off` · `/mc server start` 🔒 | The same for Minecraft |
 | `/bot settings` | Shows both connections and which containers are on |
+| `/bot changelog channel:#updates` 🔒 | Posts what's new there after every bot update (without it: in the console channel) |
 
 When Proxmox itself restarts, it starts every container that has **Start at boot** on. Turn that off for the game you're not playing: Proxmox → the container → Options → Start at boot.
 

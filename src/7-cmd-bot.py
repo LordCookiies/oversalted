@@ -3,7 +3,7 @@
 
 def register_bot(bot, k):
     botg, B, require, by = k.botg, k.B, k.require, k.by
-    set_channel = k.set_channel
+    set_channel, missing_perms = k.set_channel, k.missing_perms
 
     @botg.command(name="update", description="Update this bot to its newest version (server owner)")
     @app_commands.describe(check_only="Only check, don't install",
@@ -72,8 +72,8 @@ def register_bot(bot, k):
             return
         await inter.followup.send(embed=embed(
             "\U0001F504 Updating the bot: v%s → v%s" % (BOT_VERSION, latest),
-            "%s\n\nThe bot restarts in about a minute and posts here when it's back. "
-            "If the new version doesn't start, the old one is put back automatically." % (notes or ""),
+            "The bot restarts in about a minute and then posts what's new. "
+            "If the new version doesn't start, the old one is put back automatically.",
             BLURPLE, footer=by(inter)))
 
     @botg.command(name="shell", description="Choose the PRIVATE channel for the server shell (owner only, empty = off)")
@@ -88,6 +88,30 @@ def register_bot(bot, k):
             return
         if await set_channel(inter, "SHELL_CHANNEL_ID", "shell_channel", channel, "Shell") and channel:
             await channel.send(embed=shell_help_embed())
+
+    @botg.command(name="changelog", description="What's new in the bot, or choose the channel where updates are posted")
+    @app_commands.describe(channel="Post what's new here after every bot update (leave empty = just show it to me)")
+    async def changelog(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None):
+        here = bot.gs(inter.guild)
+        if channel is None:
+            where = here.changelog_channel or here.console_channel
+            shown = changelog_embeds()
+            shown[0].title = "\U0001F4DC New in v%s" % BOT_VERSION
+            shown[-1].set_footer(text="Pick a channel for these with /%s changelog channel:" % B if not where else None)
+            await inter.response.send_message(
+                content="After every update this is posted in <#%d>." % where if where else None, embeds=shown[:1], ephemeral=True)
+            return
+        if not await require(inter, bot.is_setup_admin, "Administrator permission"):
+            return
+        here.changelog_channel = channel.id
+        here.save("CHANGELOG_CHANNEL_ID", channel.id)
+        await inter.response.send_message(embed=ok_embed("Changelog channel set", (
+            "After every bot update, %s gets what's new. I'm posting this version's list there now.%s") % (
+            channel.mention, missing_perms(channel))), ephemeral=True)
+        try:
+            await send_embeds(channel, changelog_embeds())
+        except discord.HTTPException:
+            pass
 
     @botg.command(name="admin-role", description="Role that may use admin commands (leave empty = Manage Server permission)")
     async def setup_role(inter: discord.Interaction, role: Optional[discord.Role] = None):
@@ -126,6 +150,7 @@ def register_bot(bot, k):
         e.add_field(name="Admin role", value="<@&%d>" % here.admin_role if here.admin_role else "Manage Server permission")
         e.add_field(name="Backups channel", value=ch(here.backup_channel))
         e.add_field(name="Info display", value=ch(here.info_channel))
+        e.add_field(name="Changelog", value=ch(here.changelog_channel or here.console_channel))
         if bot.can_shell(inter.user):
             e.add_field(name="Shell channel", value=ch(here.shell_channel))
             e.add_field(name="Shell users", value=" ".join("<@%d>" % u for u in sorted(c.shell_users)) or "server owner only")

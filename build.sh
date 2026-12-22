@@ -10,6 +10,19 @@ python3 - <<'PY'
 import re
 t = open("install.template.sh").read()
 b = open("bot.py").read().rstrip("\n")
+# the newest part of the changelog travels inside the bot: it posts it in Discord after an update
+import json
+v = re.search(r'^BOT_VERSION = "([\d.]+)"', b, re.M).group(1)
+entries = re.split(r"(?m)^(?=## )", open("CHANGELOG.md").read())[1:]
+assert entries[0].split("\n")[0].strip() == "## " + v, "CHANGELOG.md has no entry for v%s at the top" % v
+log = ""
+for e in entries:
+    if log and len(log) + len(e) > 14000:
+        break
+    log += e
+assert b.count('CHANGELOG = "__CHANGELOG__"') == 1
+b = b.replace('CHANGELOG = "__CHANGELOG__"', "CHANGELOG = " + json.dumps(log, ensure_ascii=False))
+open("bot.py", "w").write(b + "\n")
 assert "__7DTD_BOT_PY__" not in b
 assert t.count("\n__BOT_PY__\n") == 1
 try:

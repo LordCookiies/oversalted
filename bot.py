@@ -46,6 +46,7 @@ from discord import app_commands
 log = logging.getLogger("7dtd-discord")
 
 BOT_VERSION = "2.9.0"
+CHANGELOG = "## 2.9.0\n- **The bot can have its own container**, so it stays online when you switch a game's container off. On the Proxmox host: `bash install.sh --move` (undo: `--move-back`). Settings, channels, stats and the Minecraft connection move along; the world and its backups stay with the game. The old bot is only switched off after the new one has been checked, and comes back by itself if the new one doesn't get online.\n  - Everything under `/7dtd` keeps working: live console, chat, backups (also the uploads), repair, restore, updates and diagnose. A small helper next to the game does the work there. The bot reaches it with an SSH key that can start only that helper; the game console goes through the same connection, so no settings of the game change.\n  - A repair, restore or backup that is running finishes even when the bot restarts or the connection drops.\n- **Switch the containers on and off from Discord**: `/7dtd server off` and `/mc server off` stop the game, save the world and shut the container down (frees its memory); `start` switches it on again. The bot gets a Proxmox key that can only do this, for these containers only.\n- **What's new, in Discord**: after every bot update the bot posts the changelog, in the console channel or in a channel you pick with `/bot changelog channel:`. `/bot changelog` shows it any time.\n- While 7 Days to Die is switched off there are no warnings or failed backups, the info display says *Switched off*, and the status line shows other facts (also when the game is stopped while Minecraft is running).\n- `7dtd link` in the bot's container checks the connections. `/bot settings` shows them too.\n- The installer picks the container template for this computer's processor (it could pick ARM on a normal PC).\n\n## 2.8.0\n- **Minecraft** under `/mc`: the same bot now also manages a Minecraft Java server (Paper or vanilla) that runs in its **own** container. The bot reaches it over the network: RCON for commands, the server list ping for status, and an SSH key that may only run the server's `mcctl` tool (no shell).\n  - Channels per Discord server: `/mc setup console` (live log; admins type Minecraft commands), `chat` (chat, joins, leaves, deaths, advancements, both ways), `info` (live display: address, version, players, whitelist, top players) and `backups`.\n  - `/mc status`, `players`, `info`, `stats`, `top` for everyone; `/mc server start|stop|restart` (warns players first), `cmd`, `announce`, `kick`, `ban`, `unban`, `whitelist add|remove|list|on|off`, `time`, `weather`, `update`, `diagnose` (with Claude) for admins; `/mc op` for Administrators.\n  - Backups every 6 hours (when someone played), `/mc backup now|list|keep`, and `/mc backup restore` for the server owner (always makes a safety backup first).\n  - Says when the Minecraft server is starting, ready, stopped or crashed, and warns when it takes long to start.\n  - Minecraft facts in the bot's status line, Minecraft in `/help` and `/bot settings`.\n- The installer adds the SSH client the bot needs for this.\n- Setting it up: see SETUP-GUIDE.md, Part M. The Minecraft server itself is installed by a separate script, not by this bot.\n\n## 2.7.0\n- **`/7dtd stats`**: a player's stats card. Zombie kills (and rank), deaths and kills per death, time played, level and score, distance travelled, longest session, PvP kills, nemesis and favourite victim, blood moon time and deaths, height records, chat messages, a survivor title, badges and a random fun fact. Without a name it shows you, if your Discord name matches your game name.\n- **`/7dtd top`**: leaderboards for zombie kills, time played, deaths, kills per death, distance, level, player kills, blood moon time and chat messages.\n- The bot now also records distance travelled, PvP kills, score, height records, night and blood moon play time, chat messages and who killed whom. These start counting from this version; kills, deaths, level and play time keep their history.\n\n## 2.6.1\n- `ALLOWED_GUILD_IDS`: the only Discord servers the bot works in. Every one of them gets all commands, each with its own setup; any other server gets nothing (the bot doesn't leave it, so a bot sharing the token keeps working).\n- `OWNER_IDS`: Discord user IDs that always have owner rights in those servers.\n- Each server can have its own shell channel (`/bot shell`); output goes back to the channel the command came from.\n- Backup files are uploaded in every server's backups channel.\n\n## 2.6.0\n- **The bot works fully in more than one Discord server, each with its own setup.** No buttons:\n  - In every server you (the bot's owner) are a member of, all commands work. Each server has its **own** console, chat, info and backups channels and its **own** admin role (`/7dtd setup …`, `/bot admin-role` in that server). Settings of other servers are kept in `guilds.json`; the home server's stay in `config.env`.\n  - The owner or an Administrator of such a server can set up its channels and admin role. Things that affect everything (shell, restoring backups, `/bot update`, the status line, the server address) stay with you.\n  - Game chat, server messages and the info display go to every server; what people type in a server's chat channel goes to the game.\n  - Backup files are only uploaded in the home server; other servers get the report.\n  - Servers you're not in only get `/lol` and `/help`.\n- Removed the \"Make this the home server\" and \"Turn on all commands here\" buttons and `/bot trust-server`.\n\n## 2.5.3\n- Use the bot fully in more than one Discord server. In another server, the bot's owner types `/help` and presses **Turn on all commands here** (undo: `/bot trust-server trusted:False`). Your home server keeps working exactly as before.\n  - Players there get the player commands, people with *Manage Server* there get the admin commands.\n  - Setup, restoring backups, `/bot` and the shell stay with the bot's owner only.\n  - Each channel (console, chat, info, backups, shell) can be in either server: run its `/7dtd setup …` in the server where you want it.\n- Replaces the \"Make this the home server\" button from 2.5.2.\n- `/help` shows channels from another server as text, and hides the shell channel from people who can't use it.\n\n## 2.5.2\n- `/help` in a server that isn't the bot's home now only shows the League commands, also for the bot's owner (it showed the home server's channels).\n- Moving to another Discord server: in that server, `/help` gives the bot's owner a **Make this the home server** button. The game and bot commands move there and leave the old server; the old channels and admin role are forgotten, so you pick them again with `/7dtd setup`.\n\n## 2.5.1\n- **Safe to add the bot to other Discord servers.** Your server is now the bot's home server (`HOME_GUILD_ID`, found by itself). In any other server the bot only has `/lol` and `/help`; owners and admins there get **no** control over the game server, backups or the shell.\n- `/lol leaderboard` shows only the people who linked in that server.\n- An empty `/lol link` now explains how to link instead of unlinking you. To unlink: `/lol link unlink:True`.\n\n## 2.5.0\n- **League of Legends** commands under `/lol`:\n  - `/lol champion` (abilities with cooldowns, tips, how to play against it, build links), `/lol item`, `/lol patch`, `/lol random` (random champion, by class, with a lane).\n  - `/lol teams`: splits everyone in your voice channel (or a list of names) into two random teams, with random lanes and champions if you want, and a **Reroll** button.\n  - With a free Riot API key: `/lol link` your Riot ID, `/lol profile` (rank, best champions, last games), `/lol live` (who's in the game right now), `/lol rotation` (free champions), `/lol leaderboard` (everyone who linked, by Solo/Duo rank).\n- Ready for a big server:\n  - Cooldowns on the heavier commands, and server info is cached for a few seconds, so 100 people can't flood the game console.\n  - Discord → game chat: at most 5 messages per 15 seconds per person (⏳ = too fast), game colour codes are removed, long names and messages are cut short.\n  - A command that fails now gives a clear message instead of \"The application did not respond\".\n  - `/bot` is only shown to people with *Manage Server*.\n- Code split into smaller files (no changes in behaviour).\n\n## 2.4.0\n- `/7dtd backup restore` can now fix a broken world with a backup you pick: **only the damaged map parts** (the rest of the world keeps all progress since the backup, the default) or **the whole world**. It checks first and only stops the server when there is something to fix. A whole-world restore of a backup that is itself damaged is refused.\n- `/7dtd backup keep`: keep a known-good backup forever, so it's never cleaned up.\n- Backups show when they were made and whether they're ✅ clean or ⚠ damaged; 📌 marks kept ones.\n- Automatic world backups now run every 6 hours, also when nobody played (`BACKUP_ONLY_WHEN_PLAYED=true` for the old behaviour).\n- In the container's shell: `7dtd backups` and `7dtd restore <backup|newest> [--whole-world]`.\n- The bot notices a server restart even when the game rewrites its log file under the same name.\n\n## 2.3.0\n- Only the game server commands still start with `/7dtd`. General bot commands moved out, so the bot can do other things later:\n  - `/help` (was `/7dtd help`): every command of the bot, by category.\n  - `/bot update` (was `/7dtd bot-update`), `/bot settings` (was `/7dtd setup show`), `/bot status-line` (was `/7dtd setup status`).\n  - `/bot shell`, `/bot shell-user`, `/bot admin-role` (were under `/7dtd setup`).\n- If another program on the same bot already has a `/help` or `/bot` command, the bot leaves it alone and tells you in the console channel.\n\n## 2.2.0\n- New `/7dtd help`: an overview with categories and a menu to browse them (Server info, Fun, Players & chat, Server control, Fix & backups, Setup, Game console commands, Channels & automatic). It shows which commands you may use, and `category:` jumps straight to one.\n- The bot's status in the member list now shows a new server fact or stat every hour (players online, blood moon, top zombie slayer, total kills…), and the server state when it's offline, starting or stuck.\n- `/7dtd setup status`: turn the status facts on or off and choose how often they change.\n\n## 2.1.0\n- The bot watches the game's log: it says when the server is starting, when players can join, and warns when it gets stuck while loading.\n- `/7dtd repair` (and `7dtd repair` in the container's shell): finds damaged world files, restores them from backups (or resets those areas only if you allow it), restarts the server and checks it loads.\n- Stuck because of damaged world files? The bot fixes it by itself when the backups have good copies.\n- Automatic world backups every 6 hours (when someone played), before game updates and before repairs. `/7dtd backup now|list|restore`. Posted in a backups channel, with the file when it fits Discord's limit.\n- Live info display (`/7dtd setup info`): address, port, password, players, day, blood moon, uptime, top zombie slayers and rotating facts. `/7dtd info` shows it to you.\n- `/7dtd diagnose`: checks the server; with an Anthropic API key, Claude explains what's wrong and how to fix it.\n- The game service now saves the world before it stops (also when the container shuts down) and restarts after a crash.\n- Disk-almost-full warning. `/7dtd bot-update` also accepts an uploaded `install.sh`.\n- Uninstalling keeps the world backups.\n\n## 2.0.0\n- The bot now updates itself: new versions install automatically (`/7dtd bot-update` to do it by hand).\n- If a new version doesn't start, the previous one is put back automatically.\n- `/7dtd update`: update the game server to the newest 7 Days to Die version from Discord.\n- `/7dtd help`, colour-coded embeds for console, chat and shell.\n- Start/stop/restart, kick/ban, fun commands, channel setup from Discord, shell channel.\n"      # filled in by build.sh with the newest entries of CHANGELOG.md
 
 # --------------------------------------------------------------------------- config
 
@@ -79,6 +80,7 @@ class Config:
         self.console_channel = get_int("CONSOLE_CHANNEL_ID")
         self.chat_channel = get_int("CHAT_CHANNEL_ID")
         self.shell_channel = get_int("SHELL_CHANNEL_ID")
+        self.changelog_channel = get_int("CHANGELOG_CHANNEL_ID")   # what's new after a bot update; 0 = console channel
         self.admin_role = get_int("ADMIN_ROLE_ID")
         # The Discord server this bot belongs to. Other servers only get the public commands (/lol, /help)
         self.home_guild = get_int("HOME_GUILD_ID")
@@ -2553,6 +2555,23 @@ def changes_since(changelog, current, limit=1000):
     return text if len(text) <= limit else text[:limit].rsplit("\n", 1)[0] + "\n…"
 
 
+def changelog_embeds(since=""):
+    """What's new in this version (and in the ones skipped since `since`), as embeds."""
+    versions = re.findall(r"(?m)^## (\d+(?:\.\d+)+)", CHANGELOG)
+    if not since:                        # not known: only this version
+        since = versions[1] if len(versions) > 1 else "0"
+    text = changes_since(CHANGELOG, since, limit=9000)
+    if version_tuple(since) >= version_tuple(BOT_VERSION) or not text:
+        return []
+    first = "**v%s**\n" % BOT_VERSION
+    if text.startswith(first) and text.count("\n**v") == 0:
+        text = text[len(first):]         # one version: it's in the title already
+    out = [embed("\U0001F195 Bot updated to v%s" % BOT_VERSION if i == 0 else None, part, TEAL)
+           for i, part in enumerate(chunk_lines(text.split("\n"), EMBED_TEXT_LIMIT))]
+    out[-1].set_footer(text="Everything the bot can do: /help")
+    return out
+
+
 # --------------------------------------------------------------------------- shell channel
 
 SHELL_MARK = "__7DTD_SHELL_DONE__"
@@ -2643,7 +2662,7 @@ class GuildSettings:
     config.env). Same attribute names and save() as Config, so code can use either."""
     KEYS = {"CONSOLE_CHANNEL_ID": "console_channel", "CHAT_CHANNEL_ID": "chat_channel",
             "INFO_CHANNEL_ID": "info_channel", "INFO_MESSAGE_ID": "info_message", "SHELL_CHANNEL_ID": "shell_channel",
-            "BACKUP_CHANNEL_ID": "backup_channel", "ADMIN_ROLE_ID": "admin_role",
+            "BACKUP_CHANNEL_ID": "backup_channel", "CHANGELOG_CHANNEL_ID": "changelog_channel", "ADMIN_ROLE_ID": "admin_role",
             "MC_CONSOLE_CHANNEL_ID": "mc_console_channel", "MC_CHAT_CHANNEL_ID": "mc_chat_channel",
             "MC_INFO_CHANNEL_ID": "mc_info_channel", "MC_INFO_MESSAGE_ID": "mc_info_message",
             "MC_BACKUP_CHANNEL_ID": "mc_backup_channel"}
@@ -2756,6 +2775,10 @@ class Bridge(discord.Client):
                 self.owner_ids = {info.owner.id} | self.cfg.extra_owners
         except Exception:
             log.warning("Could not read the bot's owner", exc_info=True)
+        try:
+            await self.post_changelog()
+        except Exception:
+            log.warning("Could not post the changelog", exc_info=True)
         if not (self.cfg.console_channel or self.cfg.chat_channel):
             log.warning("No channels configured yet: use /%s setup in Discord", self.cfg.command_name)
         for name, cid in (("console", self.cfg.console_channel), ("chat", self.cfg.chat_channel),
@@ -3457,6 +3480,41 @@ class Bridge(discord.Client):
                 pass
         return embed("✅ Update installed", details, GREEN, footer=by_text)
 
+    # ---- what's new
+    CHANGELOG_FILE = "changelog-posted"  # the version whose changelog was posted last
+
+    def changelog_channels(self):
+        """In every server: its changelog channel, or else its console channel."""
+        out = {}
+        for st in self.all_settings():
+            ch = self.channel(st.changelog_channel, "changelog") or self.channel(st.console_channel, "console")
+            if ch is not None:
+                out[ch.id] = ch
+        return list(out.values())
+
+    def changelog_due(self):
+        return read_small(os.path.join(APP_DIR, self.CHANGELOG_FILE)) != BOT_VERSION
+
+    async def post_changelog(self):
+        """After every update: say what's new, once."""
+        if not self.changelog_due() or getattr(self, "_posting_changelog", False):
+            return
+        self._posting_changelog = True
+        try:
+            path = os.path.join(APP_DIR, self.CHANGELOG_FILE)
+            embeds = changelog_embeds(read_small(path))
+            sent = not embeds            # e.g. back on an older version: nothing to tell
+            for ch in self.changelog_channels() if embeds else ():
+                try:
+                    await send_embeds(ch, embeds)
+                    sent = True
+                except discord.HTTPException:
+                    log.warning("Could not post the changelog in channel %s", ch.id, exc_info=True)
+            if sent:                     # no channel yet: try again at the next start
+                write_small(path, BOT_VERSION)
+        finally:
+            self._posting_changelog = False
+
     # ---- bot self-update
     async def report_self_update(self):
         """Runs at start: say whether a self-update worked, and tell self-update.sh we're up."""
@@ -3488,6 +3546,8 @@ class Bridge(discord.Client):
                 pass
         ch = self.get_channel(int(cid)) if cid.isdigit() else None
         ch = ch or self.channel(self.cfg.console_channel, "console")
+        if version == BOT_VERSION and self.changelog_due() and ch in self.changelog_channels():
+            return      # the changelog, posted there in a moment, says the same and more
         if ch:
             try:
                 await ch.send(embed=e)
@@ -3566,9 +3626,8 @@ class Bridge(discord.Client):
                         if ch:
                             await ch.send(embed=embed(
                                 "\U0001F916 Bot update v%s %s" % (latest, "— installing" if auto else "available"),
-                                "%s\n\n%s" % (notes or "*(no notes)*",
-                                              "The bot restarts in a moment." if auto else
-                                              "Run `/%s update` to install it." % self.cfg.bot_command),
+                                "The bot restarts in a moment and then posts what's new." if auto else
+                                "%s\n\nRun `/%s update` to install it." % (notes or "*(no notes)*", self.cfg.bot_command),
                                 TEAL, footer="installed: v%s" % BOT_VERSION))
                         if auto:
                             await self.install_bot_update(latest, ch.id if ch else 0)
@@ -4329,7 +4388,7 @@ def register_help(bot, k):
         return ["%s %s" % (B, x) for x in names]
     HELP_CATEGORIES = [
         ("general", "\U0001F916", "Bot & general", "Help, settings, permissions, shell, bot updates",
-         [H] + bc("settings", "status-line", "admin-role", "shell", "shell-user", "update")),
+         [H] + bc("settings", "changelog", "status-line", "admin-role", "shell", "shell-user", "update")),
         ("info", "\U0001F4CA", "Server info & stats", "Is it up, who's on, how to join, player stats and leaderboards",
          g("status", "players", "info", "stats", "top")),
         ("fun", "\U0001F3AE", "Fun", "Chickens, hordes, supply drops and slaps",
@@ -5344,7 +5403,7 @@ def register_7dtd(bot, k):
 
 def register_bot(bot, k):
     botg, B, require, by = k.botg, k.B, k.require, k.by
-    set_channel = k.set_channel
+    set_channel, missing_perms = k.set_channel, k.missing_perms
 
     @botg.command(name="update", description="Update this bot to its newest version (server owner)")
     @app_commands.describe(check_only="Only check, don't install",
@@ -5413,8 +5472,8 @@ def register_bot(bot, k):
             return
         await inter.followup.send(embed=embed(
             "\U0001F504 Updating the bot: v%s → v%s" % (BOT_VERSION, latest),
-            "%s\n\nThe bot restarts in about a minute and posts here when it's back. "
-            "If the new version doesn't start, the old one is put back automatically." % (notes or ""),
+            "The bot restarts in about a minute and then posts what's new. "
+            "If the new version doesn't start, the old one is put back automatically.",
             BLURPLE, footer=by(inter)))
 
     @botg.command(name="shell", description="Choose the PRIVATE channel for the server shell (owner only, empty = off)")
@@ -5429,6 +5488,30 @@ def register_bot(bot, k):
             return
         if await set_channel(inter, "SHELL_CHANNEL_ID", "shell_channel", channel, "Shell") and channel:
             await channel.send(embed=shell_help_embed())
+
+    @botg.command(name="changelog", description="What's new in the bot, or choose the channel where updates are posted")
+    @app_commands.describe(channel="Post what's new here after every bot update (leave empty = just show it to me)")
+    async def changelog(inter: discord.Interaction, channel: Optional[discord.TextChannel] = None):
+        here = bot.gs(inter.guild)
+        if channel is None:
+            where = here.changelog_channel or here.console_channel
+            shown = changelog_embeds()
+            shown[0].title = "\U0001F4DC New in v%s" % BOT_VERSION
+            shown[-1].set_footer(text="Pick a channel for these with /%s changelog channel:" % B if not where else None)
+            await inter.response.send_message(
+                content="After every update this is posted in <#%d>." % where if where else None, embeds=shown[:1], ephemeral=True)
+            return
+        if not await require(inter, bot.is_setup_admin, "Administrator permission"):
+            return
+        here.changelog_channel = channel.id
+        here.save("CHANGELOG_CHANNEL_ID", channel.id)
+        await inter.response.send_message(embed=ok_embed("Changelog channel set", (
+            "After every bot update, %s gets what's new. I'm posting this version's list there now.%s") % (
+            channel.mention, missing_perms(channel))), ephemeral=True)
+        try:
+            await send_embeds(channel, changelog_embeds())
+        except discord.HTTPException:
+            pass
 
     @botg.command(name="admin-role", description="Role that may use admin commands (leave empty = Manage Server permission)")
     async def setup_role(inter: discord.Interaction, role: Optional[discord.Role] = None):
@@ -5467,6 +5550,7 @@ def register_bot(bot, k):
         e.add_field(name="Admin role", value="<@&%d>" % here.admin_role if here.admin_role else "Manage Server permission")
         e.add_field(name="Backups channel", value=ch(here.backup_channel))
         e.add_field(name="Info display", value=ch(here.info_channel))
+        e.add_field(name="Changelog", value=ch(here.changelog_channel or here.console_channel))
         if bot.can_shell(inter.user):
             e.add_field(name="Shell channel", value=ch(here.shell_channel))
             e.add_field(name="Shell users", value=" ".join("<@%d>" % u for u in sorted(c.shell_users)) or "server owner only")
