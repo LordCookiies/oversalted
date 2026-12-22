@@ -4456,7 +4456,6 @@ def register_help(bot, k):
         ("save-all", "save the world right now"),
         ("say hello", "message everyone in game"),
         ("worldborder set 10000", "limit the size of the world"),
-        ("time query day", "which day it is"),
         ("help", "every command of the game"),
     ]
 
@@ -6350,7 +6349,7 @@ MC_COLOR_RE = re.compile(r"\u00a7.")
 MC_NAME_RE = re.compile(r"^\w{2,16}$")
 MC_FAILED_RE = re.compile(r"<--\[HERE\]|^(?:No (?:player|entity|targets?) (?:was|were|matched)|That player does not exist|"
                           r"Unknown |Incorrect |Expected |Invalid |Can't |Cannot |Could not |Unable to |Nothing changed|"
-                          r".* is not a valid|.* must not be |.* cannot support)", re.I)
+                          r"Player is (?:not|already) whitelisted|.* is not a valid|.* must not be |.* cannot support)", re.I)
 MC_DEATH_WORDS = (
     "was slain", "was shot", "was killed", "drowned", " died", "blew up", "was blown up", "fell ", "fell off",
     "hit the ground", "burned", "went up in flames", "walked into", "tried to swim in lava", "was struck by lightning",

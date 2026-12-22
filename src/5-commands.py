@@ -207,7 +207,6 @@ def register_help(bot, k):
         ("save-all", "save the world right now"),
         ("say hello", "message everyone in game"),
         ("worldborder set 10000", "limit the size of the world"),
-        ("time query day", "which day it is"),
         ("help", "every command of the game"),
     ]
 
