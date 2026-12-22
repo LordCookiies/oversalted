@@ -180,7 +180,8 @@ def register_help(bot, k):
             [("\U0001F30D World", ADMIN, [
                 (MC + " world difficulty", "Peaceful, easy, normal or hard"),
                 (MC + " world rule", "PvP, sleeping, death messages"),
-                (MC + " world save", "Save the world now")])], []))
+                (MC + " world save", "Save the world now"),
+                (MC + " world new", "Start a completely new world")])], []))
     PAGES.append(("bot", "\U0001F916", "Bot", SLATE, [
         ("\U0001F4CB See", ADMIN, [
             (B + " settings", "All settings and connections"),
@@ -202,8 +203,8 @@ def register_help(bot, k):
 
     # who may use what (the commands check this themselves; this decides what is shown)
     WHO = {p: who for page in PAGES for _, who, rows in page[4] for text, _ in rows for p in paths_of(text)}
-    WHO.update({N + " backup restore": OWNER, MC + " backup restore": OWNER, MC + " op": OWNER, H: EVERYONE})
-    BOT_OWNER = {N + " backup restore", MC + " backup restore"} | {"%s %s" % (B, x) for x in ("update", "shell", "shell-user")}
+    WHO.update({N + " backup restore": OWNER, MC + " backup restore": OWNER, MC + " world new": OWNER, MC + " op": OWNER, H: EVERYONE})
+    BOT_OWNER = {N + " backup restore", MC + " backup restore", MC + " world new"} | {"%s %s" % (B, x) for x in ("update", "shell", "shell-user")}
 
     def allowed(user, path):
         if path in BOT_OWNER:

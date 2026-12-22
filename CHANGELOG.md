@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.13.0
+- **The Minecraft seed is in `/mc info`** and in the live info display.
+- **`/mc world new`** (server owner): start a completely new world, random or with a `seed:` you pick. It asks first, and the old world is kept as a backup forever.
+
 ## 2.12.2
 - **Minecraft joins, leaves, deaths and advancements show up in the chat channel again.** Newer Paper versions write them differently in the log, so the bot missed them.
 

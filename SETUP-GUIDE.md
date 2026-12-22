@@ -314,12 +314,13 @@ Players connect to `play.oversalted.nl` (the same address as 7 Days to Die works
 ### M3. Commands
 | Command | What it does |
 |---|---|
-| `/mc status` · `/mc players` · `/mc info` | Online or not, version, players, how to join |
+| `/mc status` · `/mc players` · `/mc info` | Online or not, version, players, how to join, the world's seed |
 | `/mc stats [player]` · `/mc top [what]` | Full stats card from the game itself (time, mobs, mining, diamonds, distance…) and 12 leaderboards |
 | `/mc server start / stop / restart` 🔒 | Stop and restart warn the players first (10 seconds, `delay:` to change) |
 | `/mc cmd <command>` 🔒 | Any Minecraft command (`give Steve diamond 5`, `tp Alex Steve`…), with the answer |
 | `/mc announce` · `kick` · `ban` · `unban` 🔒 | Player names are suggested as you type |
 | `/mc whitelist add / remove / list / on / off` 🔒 | Who may join |
+| `/mc world new` 👑 | Start a completely new world, random or with a `seed:` you pick. The old world is kept as a backup |
 | `/mc world difficulty / rule / save` 🔒 | World settings (PvP, sleeping, death messages) and saving. No cheats |
 | `/mc op` 👑 | Make someone a Minecraft operator (`remove:True` takes it away) |
 | `/mc update` 🔒 | Newest Minecraft version (backs up the world first) |
