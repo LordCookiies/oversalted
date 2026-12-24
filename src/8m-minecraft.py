@@ -5,7 +5,7 @@
 #   * SSH (MC_SSH, MC_SSH_KEY)   the live log (chat, joins, deaths), start/stop/restart, backups, updates.
 #     The bot's key may only run the server's `mcctl` tool (a forced command set up on the Minecraft side):
 #       mcctl status | start | stop | restart | log [lines] | backup [tag] | backups | keep <name>
-#             restore <name> | new-world [seed] | fetch <name> | delete <name> | players | update | properties | diag
+#             restore <name> | new-world [seed] | fetch <name> | delete <name> | latest | players | update | properties | diag
 # How the Minecraft server itself is installed is not part of this bot.
 
 import json as _json
@@ -420,7 +420,8 @@ class Minecraft:
 
     # ---- lifecycle
     def start(self, loop):
-        for coro in (self.log_loop(), self.poll_loop(), self.flusher(), self.info_loop(), self.backup_loop()):
+        for coro in (self.log_loop(), self.poll_loop(), self.flusher(), self.info_loop(), self.backup_loop(),
+                     self.version_loop()):
             loop.create_task(coro)
 
     def note(self, title, text=None, color=BLURPLE, chat=False, footer=None):
@@ -947,6 +948,44 @@ class Minecraft:
                 log.warning("Could not update the Minecraft info display", exc_info=True)
 
     # ---- backups
+    async def version_loop(self):
+        """Say it in the chat channel when the server can be updated to a newer Minecraft version."""
+        await self.bot.wait_until_ready()
+        await asyncio.sleep(180)
+        while not self.bot.is_closed():
+            try:
+                await self.check_version()
+            except Exception:
+                log.warning("Looking for a new Minecraft version failed", exc_info=True)
+            await asyncio.sleep(3 * 3600)
+
+    async def check_version(self):
+        if not self.cfg.mc_update_alert or self.busy or self.switched_off():
+            return
+        rc, out = await self.ssh("latest", timeout=120)
+        v = self.kv(out) if rc == 0 else {}
+        new = v.get("latest", "")
+        if v.get("newer") != "yes" or not new or self.stats.data.get("told_version") == new:
+            return
+        paper = v.get("type") == "paper"
+        how = "An admin can update with `/%s update`. The world is backed up first." % self.cfg.mc_command
+        if v.get("wanted") not in ("latest", new):
+            how = "The server is set to stay on %s (`VERSION=` in its settings)." % esc(v.get("wanted", "?"))
+        e = embed("\U0001F195 %s %s is out!" % ("Paper for Minecraft" if paper else "Minecraft", esc(new)), (
+            "The server runs **%s** and can now go to **%s**.\n%s\n\n"
+            "After the update, everyone needs Minecraft **%s** to join.") % (
+            esc(v.get("now", "?")), esc(new), how, esc(new)), GREEN)
+        told = False
+        for ch in self.channels("mc_chat_channel", "Minecraft chat"):
+            try:
+                await ch.send(embed=e)
+                told = True
+            except discord.HTTPException:
+                log.warning("Could not post the new version in channel %s", ch.id, exc_info=True)
+        if told:                        # no channel yet: try again later
+            self.stats.data["told_version"] = new
+            self.stats.save(force=True)
+
     async def backup_loop(self):
         await self.bot.wait_until_ready()
         await asyncio.sleep(120)
@@ -1768,7 +1807,9 @@ def register_mc(bot, k):
 
     backups = BackupSource(
         "Minecraft backups", mc_backups, lambda b: mc.backup_parts(b["name"], b["size"], SHARE_PIECE), mc_delete,
-        lambda: "a %s is running." % mc.busy if mc.busy else "", "every %gh when someone played" % bot.cfg.mc_backup_hours)
+        lambda: "a %s is running." % mc.busy if mc.busy else "", lambda: (
+            "every %gh when someone played" % bot.cfg.mc_backup_hours) + (
+            " · only the newest %s stay" % mc.service["keep_backups"] if mc.service.get("keep_backups") else ""))
 
     @backup.command(name="list", description="All Minecraft world backups, with download and delete buttons (admin)")
     async def backup_list(inter: discord.Interaction):

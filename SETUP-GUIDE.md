@@ -330,9 +330,9 @@ Players connect to `play.oversalted.nl` (the same address as 7 Days to Die works
 | `/mc world new` 👑 | Start a completely new world, random or with a `seed:` you pick. The old world is kept as a backup |
 | `/mc world difficulty / rule / save` 🔒 | World settings (PvP, sleeping, death messages) and saving. No cheats |
 | `/mc op` 👑 | Make someone a Minecraft operator (`remove:True` takes it away) |
-| `/mc update` 🔒 | Newest Minecraft version (backs up the world first) |
+| `/mc update` 🔒 | Newest Minecraft version (backs up the world first). The bot says it in the chat channel when there is one |
 | `/mc diagnose` 🔒 | Health check, with Claude's explanation |
-| `/mc backup now / list / keep` 🔒 | World backups (every 6 hours when someone played, and daily on the server itself) |
+| `/mc backup now / list / keep` 🔒 | World backups (every 6 hours when someone played, and daily on the server itself). Only the newest 4 stay, plus the ones you `keep` |
 | `/mc backup restore` 👑 | Put a backup back. A safety backup of the world as it is comes first |
 
 In **#mc-console** admins can type Minecraft commands directly (no `/` needed). In **#mc-chat** you talk with the players; joins, deaths and advancements show up there.

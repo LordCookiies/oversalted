@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.15.0
+- **The bot says it in the Minecraft chat channel when a new version of Paper is ready** for the server, so you know when you can use `/mc update`.
+- **Only the 4 newest Minecraft backups stay.** Each new backup removes the oldest. Backups marked to keep forever always stay.
+
 ## 2.14.0
 - **`/7dtd backup list` and `/mc backup list` have buttons now.** You see every backup, page by page.
 - **Get download link**: the bot uploads that backup to a file-sharing site (Gofile) and gives you the link. Only you see it.

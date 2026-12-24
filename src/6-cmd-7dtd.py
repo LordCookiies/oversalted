@@ -557,7 +557,7 @@ def register_7dtd(bot, k):
     backups = BackupSource(
         "7 Days to Die backups", world_backups, lambda b: backup_chunks(b, SHARE_PIECE), world_delete,
         lambda: "a repair, restore or backup is running." if bot.repairing or bot.backing_up or bot.updating else "",
-        "every %gh, the newest %d and one per day for a week" % (bot.cfg.backup_hours, bot.cfg.backup_keep))
+        lambda: "every %gh, the newest %d and one per day for a week" % (bot.cfg.backup_hours, bot.cfg.backup_keep))
 
     @backup.command(name="list", description="All 7 Days world backups, with download and delete buttons (admin)")
     async def backup_list(inter: discord.Interaction):

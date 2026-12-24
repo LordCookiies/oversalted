@@ -45,7 +45,7 @@ from discord import app_commands
 
 log = logging.getLogger("7dtd-discord")
 
-BOT_VERSION = "2.14.0"
+BOT_VERSION = "2.15.0"
 CHANGELOG = "__CHANGELOG__"      # filled in by build.sh with the newest entries of CHANGELOG.md
 
 # --------------------------------------------------------------------------- config
@@ -189,6 +189,7 @@ class Config:
         self.mc_chat_color = get("MC_CHAT_COLOR", "#5865F2")
         self.mc_backup_hours = get_float("MC_BACKUP_HOURS", 6)
         self.mc_backup_only_when_played = get_bool("MC_BACKUP_ONLY_WHEN_PLAYED", True)
+        self.mc_update_alert = get_bool("MC_UPDATE_ALERT", True)
         self.mc_startup_warn_minutes = get_float("MC_STARTUP_WARN_MINUTES", 10)
         self.mc_console_channel = get_int("MC_CONSOLE_CHANNEL_ID")
         self.mc_chat_channel = get_int("MC_CHAT_CHANNEL_ID")

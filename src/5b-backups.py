@@ -14,7 +14,7 @@ class BackupSource:
         self.pieces = pieces       # (item) -> async iterator of (number, bytes)
         self.delete = delete       # async (item): raises RuntimeError with the reason
         self.busy = busy           # () -> text while something else uses the backups, or ""
-        self.note = note           # small text at the bottom
+        self.note = note           # () -> small text at the bottom
         self.sharing = None        # name of the backup that is being uploaded
 
 
@@ -155,7 +155,7 @@ async def send_backup_list(bot, inter, source, by):
                 Press(lambda i: turn(i, page - 1), label="Newer", emoji="◀", disabled=page == 0),
                 Press(lambda i: turn(i, page), label="Page %d of %d" % (page + 1, pages), disabled=True),
                 Press(lambda i: turn(i, page + 1), label="Older", emoji="▶", disabled=page == pages - 1)))
-        parts.append(ui.TextDisplay("-# \U0001F4CC = kept forever · %s" % source.note))
+        parts.append(ui.TextDisplay("-# \U0001F4CC = kept forever · %s" % source.note()))
         return Screen(discord.Colour(TEAL), *parts)
 
     async def turn(inter, page):

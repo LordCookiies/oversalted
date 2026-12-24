@@ -293,6 +293,7 @@ def register_help(bot, k):
                     "Backs up the 7 Days world every %g hours" % c.backup_hours if c.backup_hours > 0 else "",
                     "Backs up the Minecraft world every %g hours when someone played" % c.mc_backup_hours
                     if bot.mc is not None and c.mc_backup_hours > 0 else "",
+                    "Says when a new Minecraft version is ready for the server" if bot.mc is not None and c.mc_update_alert else "",
                     "Repairs damaged 7 Days world files" if c.auto_repair else "",
                     "Warns when the 7 Days disk is almost full",
                     "Updates itself and posts what's new" if c.update_url and c.auto_update_bot else ""]
