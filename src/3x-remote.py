@@ -250,6 +250,12 @@ class Agent:
         return await self.locked(lambda: restore_world(
             self.cfg, GameControl(self.cfg), self.watch, self.pump, progress, b, only_damaged, allow_reset))
 
+    async def do_storage(self, progress):
+        return await asyncio.get_running_loop().run_in_executor(None, storage_report, self.cfg, True)
+
+    async def do_cleanup(self, progress):
+        return await asyncio.get_running_loop().run_in_executor(None, storage_clean, self.cfg, True)
+
     async def do_diagnose(self, progress, telnet_up=None):
         return await asyncio.get_running_loop().run_in_executor(
             None, diagnosis_report, self.cfg, self.watch, telnet_up)

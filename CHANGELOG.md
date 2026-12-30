@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.16.0
+- **`/bot storage`**: see how full the disks of Minecraft, 7 Days and the bot are, and what takes the space.
+- **Clean up button**: removes old logs, unfinished files and downloaded packages. Never worlds, backups or settings.
+
 ## 2.15.0
 - **The bot says it in the Minecraft chat channel when a new version of Paper is ready** for the server, so you know when you can use `/mc update`.
 - **Only the 4 newest Minecraft backups stay.** Each new backup removes the oldest. Backups marked to keep forever always stay.

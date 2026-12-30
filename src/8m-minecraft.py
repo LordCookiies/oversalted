@@ -5,7 +5,7 @@
 #   * SSH (MC_SSH, MC_SSH_KEY)   the live log (chat, joins, deaths), start/stop/restart, backups, updates.
 #     The bot's key may only run the server's `mcctl` tool (a forced command set up on the Minecraft side):
 #       mcctl status | start | stop | restart | log [lines] | backup [tag] | backups | keep <name>
-#             restore <name> | new-world [seed] | fetch <name> | delete <name> | latest | players | update | properties | diag
+#             restore <name> | new-world [seed] | fetch <name> | delete <name> | latest | storage | cleanup | players | update | properties | diag
 # How the Minecraft server itself is installed is not part of this bot.
 
 import json as _json
@@ -700,6 +700,30 @@ class Minecraft:
             if isinstance(r, dict) and r.get("uuid"):
                 rows.append(r)
         self.stats.set_world(rows)
+
+    @staticmethod
+    def storage_lines(text):
+        """The answer of `mcctl storage` or `cleanup` as a storage report."""
+        r = {"total": 0, "free": 0, "parts": [], "junk": []}
+        for line in text.splitlines():
+            key, _, value = line.partition("=")
+            v = value.split("\t")
+            if key in ("total", "free") and value.isdigit():
+                r[key] = int(value)
+            elif key == "part" and len(v) == 2 and v[1].isdigit():
+                r["parts"].append([v[0], int(v[1])])
+            elif key == "junk" and len(v) == 3 and v[1].isdigit() and v[2].isdigit():
+                r["junk"].append([v[0], int(v[1]), int(v[2])])
+        return r
+
+    async def storage(self, clean=False):
+        """-> a storage report, or with clean=True: [bytes, files] that were removed"""
+        rc, out = await self.ssh("cleanup" if clean else "storage", timeout=300)
+        if rc != 0:
+            raise RuntimeError("The Minecraft server's tool is too old for this. It updates by itself every 3 hours."
+                               if "not allowed" in out else out.strip()[-300:] or self.ssh_error or "exit %s" % rc)
+        r = self.storage_lines(out)
+        return [sum(j[1] for j in r["junk"]), sum(j[2] for j in r["junk"])] if clean else r
 
     async def load_backups(self, max_age=30):
         if time.time() - self._backups_at < max_age:

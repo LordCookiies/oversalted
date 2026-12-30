@@ -182,6 +182,106 @@ def register_bot(bot, k):
                             ch(here.mc_backup_channel)))
         await inter.response.send_message(embed=e, ephemeral=True)
 
+    def disks():
+        """[(key, name, async (clean) -> report or [bytes, files])]"""
+        async def here(clean, game=False):
+            return await asyncio.get_running_loop().run_in_executor(
+                None, storage_clean if clean else storage_report, bot.cfg, game)
+
+        async def game(clean):
+            return await GAME.call("cleanup" if clean else "storage")
+        out = []
+        if bot.mc is not None:
+            out.append(("mc", "⛏ Minecraft", bot.mc.storage))
+        if GAME:
+            out.append(("7dtd", "\U0001F9DF 7 Days to Die", game))
+            out.append(("bot", "\U0001F916 Bot", here))
+        else:                    # the bot lives next to the game: one disk
+            out.append(("7dtd", "\U0001F9DF 7 Days to Die and the bot", lambda clean: here(clean, True)))
+        return out
+
+    async def ask_disks(clean=False):
+        """-> [(key, name, answer or the exception)]"""
+        ds = disks()
+        answers = await asyncio.gather(*(asyncio.wait_for(ask(clean), 320) for _, _, ask in ds), return_exceptions=True)
+        return [(key, name, a) for (key, name, _), a in zip(ds, answers)]
+
+    def disk_text(key, r):
+        used = max(r["total"] - r["free"], 0)
+        full = 100.0 * used / max(r["total"], 1)
+        blocks = min(12, max(1, round(full / 100 * 12)))
+        rest = used - sum(size for _, size in r["parts"])
+        parts = r["parts"] + ([["System", rest]] if rest > 0 else [])
+        text = "%s `%s%s` **%d%%** full · **%s** free of %s\n%s" % (
+            "\U0001F534" if full >= 90 else "\U0001F7E0" if full >= 75 else "\U0001F7E2", "█" * blocks, "░" * (12 - blocks),
+            full, human_size(r["free"]), human_size(r["total"]),
+            " · ".join("%s **%s**" % (label, human_size(size)) for label, size in parts))
+        if r["junk"]:
+            text += "\n\U0001F9F9 Can be cleaned up: **%s**\n-# %s" % (
+                human_size(sum(j[1] for j in r["junk"])),
+                " · ".join("%s %s" % (label, human_size(size)) for label, size, _ in r["junk"]))
+        else:
+            text += "\n✨ Nothing to clean up"
+        if full >= 75:
+            tip = {"mc": "delete old backups with `/%s backup list`" % bot.cfg.mc_command,
+                   "7dtd": "delete old backups with `/%s backup list`" % bot.cfg.command_name}.get(key)
+            text += "\n⚠ Getting full: %smake the disk bigger in Proxmox (container → Resources → Root Disk → Resize)" % (
+                tip + ", or " if tip else "")
+        return text
+
+    def disk_error(ex):
+        return "\U0001F4A4 Can't look: %s" % (str(ex)[:300] or "no answer in time")
+
+    async def storage_embed(said=""):
+        found = await ask_disks()
+        e = info_embed("\U0001F4BD Storage", said or None,
+                       footer="Cleaning up removes old logs, unfinished files and downloaded packages. Never worlds, backups or settings.")
+        for key, name, r in found:
+            e.add_field(name=name, value=(disk_error(r) if isinstance(r, BaseException) else disk_text(key, r))[:1024], inline=False)
+        junk = sum(j[1] for _, _, r in found if not isinstance(r, BaseException) for j in r["junk"])
+        return e, junk
+
+    class StorageMenu(discord.ui.View):
+        def __init__(self, inter, junk):
+            super().__init__(timeout=840)
+            self.last = inter
+            self.clean.disabled = not junk
+            if junk:
+                self.clean.label = "Clean up %s" % human_size(junk)
+
+        async def on_timeout(self):
+            try:
+                await self.last.edit_original_response(view=None)
+            except discord.HTTPException:
+                pass
+
+        async def show(self, inter, said=""):
+            e, junk = await storage_embed(said)
+            self.stop()
+            await inter.edit_original_response(embed=e, view=StorageMenu(inter, junk))
+
+        @discord.ui.button(label="Clean up", emoji="\U0001F9F9", style=discord.ButtonStyle.primary)
+        async def clean(self, inter, button):
+            await inter.response.defer()
+            done = await ask_disks(clean=True)
+            good = [(name, a) for _, name, a in done if not isinstance(a, BaseException)]
+            log.info("Storage cleaned up %s: %s", by(inter), good)
+            await self.show(inter, "\U0001F9F9 Cleaned up **%s** (%d files)." % (
+                human_size(sum(a[0] for _, a in good)), sum(a[1] for _, a in good)))
+
+        @discord.ui.button(label="Refresh", emoji="\U0001F504")
+        async def again(self, inter, button):
+            await inter.response.defer()
+            await self.show(inter)
+
+    @botg.command(name="storage", description="How full the servers' disks are, what takes the space, and a clean-up button")
+    async def storage(inter: discord.Interaction):
+        if not await require(inter, bot.is_home_admin, "to be an Administrator of the bot's own server"):
+            return
+        await inter.response.defer(ephemeral=True)
+        e, junk = await storage_embed()
+        await inter.followup.send(embed=e, view=StorageMenu(inter, junk), ephemeral=True)
+
     @botg.command(name="status-line", description="The bot's status line: a new server fact or stat every so often")
     @app_commands.describe(enabled="Show server facts and stats in the bot's status",
                            minutes="Minutes between new facts (5-1440, default 60)")

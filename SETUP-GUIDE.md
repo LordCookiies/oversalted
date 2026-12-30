@@ -194,6 +194,7 @@ Type **`/help`** in Discord any time and press a button: one page per game. You 
 | `/bot shell / shell-user / admin-role` 👑 | Shell channel and permissions |
 | `/bot status-line` 👑 | Server facts in the bot's status |
 | `/bot settings` | Overview of all settings |
+| `/bot storage` 👑 | How full the disks of the containers are, what takes the space, and a button that cleans up old logs, unfinished files and downloaded packages (never worlds, backups or settings) |
 | `/mc …` | Minecraft: see Part M |
 
 In the **console channel**, admins can type any server command (`saveworld`, `say hi`…). In the **chat channel** you talk with players in game. In the private **shell channel** you get a shell on the container.

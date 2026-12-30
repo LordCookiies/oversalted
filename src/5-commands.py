@@ -190,6 +190,7 @@ def register_help(bot, k):
             (B + " admin-role", "Who may use the " + ADMIN.strip() + " commands"),
             (B + " status-line", "The changing text under the bot's name"),
             (B + " update", "Install the newest bot version"),
+            (B + " storage", "How full the disks are, and clean up"),
             (B + " shell|%s shell-user" % B, "A private channel with a server shell")])]))
     CONSOLE = {"7dtd": ("console_channel", ("lp", "saveworld", "gettime", "help")),
                "mc": ("mc_console_channel", ("list", "save-all", "say hello", "help"))}
@@ -209,7 +210,7 @@ def register_help(bot, k):
     def allowed(user, path):
         if path in BOT_OWNER:
             return bot.is_owner(user)
-        if path == B + " status-line":
+        if path in (B + " status-line", B + " storage"):
             return bot.is_home_admin(user)
         who = WHO.get(path, ADMIN)
         return who == EVERYONE or (bot.is_admin(user) if who == ADMIN else bot.is_setup_admin(user))
